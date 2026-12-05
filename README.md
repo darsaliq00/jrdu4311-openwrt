@@ -1,0 +1,169 @@
+# OpenWrt for the Comtrend / Jio JRDU4311 (RMDU)
+
+OpenWrt (Linux 6.18) for the Comtrend JRDU4311 eight-port PoE switch that Jio
+used as an RMDU. It turns the box into a managed gigabit switch with LuCI.
+
+**Status: experimental.** Everything below was built and tested on one unit
+(stock firmware JRDU4301_R1.0.13). Installing it needs a UART console and some
+comfort with a bootloader prompt. A mistake can leave the box needing serial
+recovery, and the install overwrites the stock kernel (see "Risks").
+
+## Hardware
+
+| Part | Chip |
+|------|------|
+| SoC | Realtek RTL8197F-VG, MIPS 24Kc, about 400 MHz |
+| Switch | Realtek RTL8370MB (RTL8370B family), 8 gigabit ports, RGMII to the SoC |
+| RAM / flash | 64 MiB DDR2, 128 MiB SPI NAND (Macronix MX35LF1GE4AB) |
+| Power MCU | TI MSP430 at I2C 0x48 |
+| PoE | Front ports 1-7 are PoE inputs (any one powers the box), front port 8 is a PoE output |
+| Wi-Fi | None (no radio parts on the board) |
+
+## What works
+
+- Boots from NAND bank 2, using the stock A/B bank layout and bootloader.
+- Ethernet between the SoC and the switch, including tagged VLANs on the CPU port.
+- `kmod-switch-rtl8370b`, a swconfig driver for the RTL8370MB (bit-banged SMI,
+  Realtek RTL8367C SDK): VLANs, port mirroring, IGMP/MLD snooping, loop
+  detection (RLDP), per-port disable, ingress/egress rate limits, link
+  aggregation, link state and MIB counters. LuCI's Network > Switch page works.
+- All eight front ports pass data (front port N = switch port N-1).
+- Settings and `apk` packages persist on a UBIFS partition (`/etc/init.d/jrdu-persist`).
+- Firmware upgrade from LuCI (System > Backup / Flash Firmware) or `sysupgrade`.
+  It writes bank 2 only, reads it back and checks the md5.
+- LuCI Status > Power / PoE page: which port powers the box, PoE input voltages,
+  MCU firmware and reset flags (`jrdu-mcu status` on the shell).
+- 60-minute soak under load: no lost pings or HTTP requests, no errors.
+
+## Known limits
+
+- Port-to-port traffic is switched in hardware at gigabit speed. Traffic to the
+  box itself is CPU-bound: about 200 Mbit/s in, 30-55 Mbit/s out (the Ethernet
+  driver has no TX checksum offload or scatter-gather yet).
+- PoE out on port 8 is always on. There is no software switch or power
+  reading for it; the MCU's eFuse commands act on the box's own power input.
+- No hardware watchdog (a built-in one boot-looped the box during testing).
+- Port LEDs and the green status LED are not driven yet.
+- After a stock unit's boot-stop flag is set, every power-on pauses at the
+  bootloader for a while before it continues.
+
+## Risks
+
+- **The stock kernel in bank 1 gets overwritten.** When the bootloader's boot
+  counter reaches its maximum it copies bank 2 over bank 1, and sending a
+  `cr6c` bank image to the bootloader's TFTP server burns it into bank 1. Back
+  up the whole NAND (every `/dev/mtdN` from stock Linux) before you start.
+- **Never TFTP a `cr6c` bank image to the bootloader.** Only the raw
+  `initramfs-kernel.bin` goes over TFTP; the bank image is written from
+  OpenWrt.
+- **Do not plug 24 V passive PoE gear into port 8.** It supplies 48 V.
+- **The power MCU can cut the box's power.** `jrdu-mcu -f` raw commands are for
+  debugging; MCU command 0x89 with any data byte other than 0xFF switches the
+  box off.
+- OpenWrt uses NAND 0x4000000-0x5000000 for its settings partition. On
+  R1.0.13 that area lies unused inside the stock rootfs2 partition; it is
+  erased the first time OpenWrt boots.
+
+## Install (as done on the test unit)
+
+You need: a 3.3 V USB-UART adapter on the board's UART header (38400 8N1), a
+root shell on the stock firmware, a PC with a TFTP client on the same LAN, and both files from a
+release: `openwrt-...-comtrend_jrdu4311-initramfs-kernel.bin` (raw kernel) and
+`jrdu4311-bank.img` (bank image).
+
+1. **On stock Linux:** back up every `/dev/mtdN` to your PC. Then make the
+   bootloader stop at power-on:
+
+   ```
+   boot-cfg set_bootrstop 1
+   reboot
+   ```
+
+2. **At the bootloader pause,** press ESC to get the `<RealTek>` prompt. Give
+   it an address on your PC's subnet and send the **raw** kernel to it over
+   TFTP (the bootloader is the TFTP server), then start it:
+
+   ```
+   IPCONFIG 192.168.1.6
+   (on the PC)  tftp -i 192.168.1.6 PUT openwrt-...-initramfs-kernel.bin
+   J 80a00000
+   ```
+
+   OpenWrt now runs from RAM. Nothing has been written to flash yet.
+
+3. **In OpenWrt (RAM),** reachable at 192.168.33.10 (root, no password yet):
+   copy the bank image over and write it to bank 2:
+
+   ```
+   scp -O jrdu4311-bank.img root@192.168.33.10:/tmp/
+   sysupgrade -n /tmp/jrdu4311-bank.img
+   ```
+
+4. **Point the bootloader at bank 2.** The box reboots into stock (bank 1).
+   From stock Linux:
+
+   ```
+   boot-cfg get_all     # note the current values
+   boot-cfg set_bank 1  # bank 2; set_bank 0 is bank 1 (stock)
+   reboot
+   ```
+
+   After this power-on the box boots OpenWrt from flash.
+
+5. Set a root password, then set the LAN address you want in LuCI
+   (Network > Interfaces). The DHCP server on lan is off by default, so the
+   box does not fight your router.
+
+Later upgrades: LuCI System > Backup / Flash Firmware with a new
+`jrdu4311-bank.img`, or `sysupgrade` on the shell.
+
+## Recovery
+
+If the box does not come up (boot loop, bad image), the bootloader still
+works as long as the boot-stop flag is set:
+
+1. Press ESC at the bootloader pause to get `<RealTek>`.
+2. TFTP the raw `initramfs-kernel.bin` and run `J 80a00000` (step 2 above).
+3. From that RAM-booted OpenWrt, write a good bank image with `sysupgrade -n`,
+   or with `snand` directly (see [docs/PORTING_NOTES.md](docs/PORTING_NOTES.md), "Persistent settings and
+   flashing from OpenWrt").
+
+## Building
+
+See [BUILD.md](BUILD.md). In short: `build/build.sh` clones OpenWrt and the
+openwrt-ts7022 rtl819x target at pinned commits, applies this port and builds
+both files.
+
+## Layout
+
+| Path | What |
+|------|------|
+| `build/` | Build script, pinned versions, target patch, kernel config, Dockerfile |
+| `rtl8370b/` | `kmod-switch-rtl8370b`, the RTL8370MB swconfig driver |
+| `snand.c` | Raw SPI-NAND tool used for flashing and `sysupgrade` |
+| `mcu/` | `jrdu-mcu`, the power/PoE MCU tool, and its init script |
+| `luci-jrdu-mcu/` | LuCI Power / PoE page |
+| `upgrade/` | sysupgrade support (`jrdu4311.sh`) |
+| `jrdu-persist` | Persistent settings and packages on UBIFS |
+| `rtl8370init.c`, `rtlsmi.c` | Userspace switch init (fallback) and SMI register tool |
+| `mkcvimg.py` | Wraps the kernel as a `cr6c` bank image |
+| `tools/` | Serial console and bootloader helpers used during bring-up (`console.py`, `uart_*.py`, `tftp_put.py`, `bl.py`, `flashboot.py`) |
+| `rtl819x-wdt/` | Watchdog driver, not in use (see its header) |
+| `docs/PORTING_NOTES.md` | Full bring-up log: registers, protocols, test results |
+| `docs/switch-dumps/` | RTL8370B register dumps from the bring-up |
+
+## Credits
+
+- [rastral-null/openwrt-ts7022](https://github.com/rastral-null/openwrt-ts7022):
+  the OpenWrt 6.18 rtl819x target (RTL8197F Ethernet, switch and image code)
+  this port builds on.
+- The RTL8367C switch SDK that OpenWrt carries in its mediatek target.
+
+This port was built with help from Claude (Anthropic's AI assistant), which
+assisted with reverse engineering, driver code and documentation. All of it
+was tested on real hardware.
+
+## License
+
+The code in this repository is GPL-2.0-only (see [LICENSE](LICENSE)), as are
+OpenWrt and the Linux kernel it builds on.

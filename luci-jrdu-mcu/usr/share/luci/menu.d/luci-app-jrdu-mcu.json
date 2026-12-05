@@ -1,0 +1,13 @@
+{
+	"admin/status/jrdu-mcu": {
+		"title": "Power / PoE",
+		"order": 15,
+		"action": {
+			"type": "view",
+			"path": "status/jrdu-mcu"
+		},
+		"depends": {
+			"acl": [ "luci-app-jrdu-mcu" ]
+		}
+	}
+}

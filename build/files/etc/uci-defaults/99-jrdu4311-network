@@ -1,0 +1,12 @@
+#!/bin/sh
+# JRDU4311: the RTL8370B delivers untagged frames, so LAN sits on plain eth0.
+# Management address kept on 192.168.33.0/24 to match the stock firmware.
+uci -q batch <<EOT
+set network.@device[0].ports='eth0'
+set network.lan.ipaddr='192.168.33.10'
+set network.lan.netmask='255.255.255.0'
+delete network.wan
+delete network.wan6
+EOT
+uci commit network
+exit 0

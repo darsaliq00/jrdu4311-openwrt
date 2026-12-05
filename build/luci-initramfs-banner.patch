@@ -1,0 +1,20 @@
+--- a/themes/luci-theme-bootstrap/ucode/template/themes/bootstrap/header.ut
++++ b/themes/luci-theme-bootstrap/ucode/template/themes/bootstrap/header.ut
+@@ -7,6 +7,7 @@
+ 
+ {%
+ 	import { getuid, getspnam } from 'luci.core';
++	import { access } from 'fs';
+ 
+ 	const boardinfo = ubus.call('system', 'board') ?? {};
+ 	const darkpref = (theme == 'bootstrap-dark' ? 'true' : (theme == 'bootstrap-light' ? 'false' : null));
+@@ -64,7 +65,8 @@
+ 				</div>
+ 			{% endif %}
+ 
+-			{% if (boardinfo.rootfs_type == "initramfs"): %}
++			{# JRDU4311: the initramfs image keeps settings on the persist partition, so only warn without it. #}
++			{% if (boardinfo.rootfs_type == "initramfs" && !access("/persist/.image")): %}
+ 				<div class="alert-message warning">
+ 					<h4>{{ _('System running in recovery (initramfs) mode.') }}</h4>
+ 					<p>{{ _('No changes to settings will be stored and are lost after rebooting. This mode should only be used to install a firmware upgrade') }}</p>

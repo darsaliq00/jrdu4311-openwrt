@@ -1,0 +1,14 @@
+#!/bin/sh /etc/rc.common
+# Comtrend JRDU4311: on a flash boot the bootloader leaves the RTL8370B
+# switch in reset and unconfigured. The rtl8370b kernel driver
+# (kmod-switch-rtl8370b) brings it up when it loads; this script is the
+# fallback for an image without that driver. It releases the reset and runs
+# the Realtek SDK init (PHY patches, CPU link on EXT_PORT1 RGMII 1000/full)
+# from userspace before the network comes up.
+START=15
+start() {
+	# Skip only if the driver actually bound the switch.
+	[ -e /sys/bus/platform/drivers/rtl8370b/rtl8370b ] && return 0
+	/usr/sbin/rtl8370init 1 0 1 > /tmp/rtl8370init.log 2>&1
+	logger -t rtl8370init "exit $? $(tail -n 9 /tmp/rtl8370init.log | tr '\n' ' ')"
+}

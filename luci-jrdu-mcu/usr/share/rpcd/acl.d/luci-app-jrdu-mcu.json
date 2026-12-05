@@ -1,0 +1,10 @@
+{
+	"luci-app-jrdu-mcu": {
+		"description": "Read the JRDU4311 power/PoE MCU",
+		"read": {
+			"file": {
+				"/usr/sbin/jrdu-mcu status": [ "exec" ]
+			}
+		}
+	}
+}

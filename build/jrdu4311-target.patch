@@ -1,0 +1,1061 @@
+
+--- base/target/linux/rtl819x/base-files/etc/board.d/02_network
++++ new/target/linux/rtl819x/base-files/etc/board.d/02_network
+@@ -4,29 +4,45 @@
+ 
+ board_config_update
+ 
+-# TRANSERV TS-7022: гнёзда сидят на внешнем коммутаторе RTL8367RB-VB
+-# (драйвер rtl8367b, swconfig switch0). Порт 0 - синий WAN, порты 1..4 -
+-# LAN1..LAN4, порт 6 - процессор (RGMII, ext_id 1). Порты 5 и 7 не
+-# разведены.
+-#
+-# ucidef_add_switch собирает из строк port:role две группы: lan (первая)
+-# и wan (вторая). Номера VLAN у групп получаются 1 и 2, а устройства -
+-# eth0.1 и eth0.2. На первой загрузке uci-defaults/06_switch_vlan_ids
+-# переименовывает их в стоковые 9 (LAN) и 8 (WAN) с FID 1 у WAN - ровно
+-# эти номера ждёт внутренний коммутатор 8197F (rtl819x_eth.c), который
+-# пропускает к процессору только метки 8 и 9.
+-#
+-# WAN явно объявлен как dhcp: без этого config_generate оставил бы ему
+-# proto=none, и адрес от провайдера не запрашивался бы сам.
+-#
+-# LAN — 192.168.1.1, стандарт OpenWrt. Стоковый 192.168.0.254 не годится:
+-# на стенде 192.168.0.1 занят вышестоящим устройством (MAC e4:26:86:77:39:8e,
+-# отвечает по HTTP), и WAN получает от него DHCP в той же подсети — LAN
+-# в 192.168.0.0/24 дал бы два адреса на один маршрут.
+-ucidef_add_switch "switch0" \
+-	"1:lan" "2:lan" "3:lan" "4:lan" "0:wan" "6t@eth0"
+-ucidef_set_interface "wan" protocol "dhcp"
+-ucidef_set_interface "lan" protocol "static" ipaddr "192.168.1.1" netmask "255.255.255.0"
++case "$(board_name)" in
++comtrend,jrdu4311)
++	# RTL8370B (swconfig driver rtl8370b): ports 0-7 are the front ports,
++	# port 9 is the RGMII link to the CPU (eth0). The CPU is an untagged
++	# member of VLAN 1, so LAN sits on plain eth0; the RTL8197F internal
++	# switch passes untagged frames, and tagged ones for every VLAN the
++	# driver adds to its table.
++	ucidef_add_switch "switch0" \
++		"0:lan:1" "1:lan:2" "2:lan:3" "3:lan:4" \
++		"4:lan:5" "5:lan:6" "6:lan:7" "7:lan:8" "9u@eth0"
++	ucidef_set_interface "lan" protocol "static" ipaddr "192.168.33.10" netmask "255.255.255.0"
++	;;
++*)
++	# TRANSERV TS-7022: гнёзда сидят на внешнем коммутаторе RTL8367RB-VB
++	# (драйвер rtl8367b, swconfig switch0). Порт 0 - синий WAN, порты 1..4 -
++	# LAN1..LAN4, порт 6 - процессор (RGMII, ext_id 1). Порты 5 и 7 не
++	# разведены.
++	#
++	# ucidef_add_switch собирает из строк port:role две группы: lan (первая)
++	# и wan (вторая). Номера VLAN у групп получаются 1 и 2, а устройства -
++	# eth0.1 и eth0.2. На первой загрузке uci-defaults/06_switch_vlan_ids
++	# переименовывает их в стоковые 9 (LAN) и 8 (WAN) с FID 1 у WAN - ровно
++	# эти номера ждёт внутренний коммутатор 8197F (rtl819x_eth.c), который
++	# пропускает к процессору только метки 8 и 9.
++	#
++	# WAN явно объявлен как dhcp: без этого config_generate оставил бы ему
++	# proto=none, и адрес от провайдера не запрашивался бы сам.
++	#
++	# LAN — 192.168.1.1, стандарт OpenWrt. Стоковый 192.168.0.254 не годится:
++	# на стенде 192.168.0.1 занят вышестоящим устройством (MAC e4:26:86:77:39:8e,
++	# отвечает по HTTP), и WAN получает от него DHCP в той же подсети — LAN
++	# в 192.168.0.0/24 дал бы два адреса на один маршрут.
++	ucidef_add_switch "switch0" \
++		"1:lan" "2:lan" "3:lan" "4:lan" "0:wan" "6t@eth0"
++	ucidef_set_interface "wan" protocol "dhcp"
++	ucidef_set_interface "lan" protocol "static" ipaddr "192.168.1.1" netmask "255.255.255.0"
++
++	;;
++esac
+ 
+ board_config_flush
+ 
+
+--- base/target/linux/rtl819x/base-files/lib/upgrade/jrdu4311.sh
++++ new/target/linux/rtl819x/base-files/lib/upgrade/jrdu4311.sh
+@@ -0,0 +1,102 @@
++# sysupgrade for the Comtrend JRDU4311 (RTL8197F + RTL8370B).
++#
++# The board runs an initramfs image (kernel with built-in root) from boot
++# bank 2 at NAND 0x3000000, 6 MiB. The image is a "cr6c" bank image made by
++# mkcvimg.py; the bootloader loads it into RAM, so nothing in bank 2 is in use
++# while OpenWrt runs and it can be rewritten in place. The kernel has no MTD
++# partition for the bank, so it is written with snand (raw SPI-NAND access
++# through /dev/mem), the same way it was first installed.
++#
++# Bank 1 (stock firmware) and the bootloader are never touched. Settings and
++# packages live on the "persist" partition (see /etc/init.d/jrdu-persist), so
++# "keep settings" needs no backup; without it, persist is wiped at the next
++# boot. The root is an initramfs, so stage2 does not switch to a ramdisk and
++# /persist stays mounted where it is. Each step is also appended to
++# /persist/.upgrade.log, which survives the reboot. If the write cannot be
++# verified after three tries, stage2 exits and the board reboots; when that
++# happens after the erase, bank 2 is empty and the board is recovered over the
++# serial console.
++
++JRDU_BANK=0x3000000
++JRDU_BANK_SIZE=0x600000
++
++jrdu_board() {
++	[ "$(cat /tmp/sysinfo/board_name 2>/dev/null)" = "comtrend,jrdu4311" ]
++}
++
++jrdu_board && RAMFS_COPY_BIN="$RAMFS_COPY_BIN /usr/sbin/snand"
++
++# Old root under /mnt if stage2 switched to a ramdisk, else where it is.
++jrdu_persist() {
++	if [ -d /mnt/persist/.work-etc ]; then echo /mnt/persist; else echo /persist; fi
++}
++
++jrdu_log() {
++	v "$@"
++	echo "$(date '+%F %T') $*" >> "$(jrdu_persist)/.upgrade.log" 2>/dev/null
++}
++
++jrdu_check_image() {
++	[ "$#" -gt 1 ] && return 1
++	[ -x /usr/sbin/snand ] || {
++		v "snand is missing, cannot write bank 2."
++		return 1
++	}
++	/usr/sbin/snand cvcheck "$1" >/dev/null 2>/tmp/jrdu-cvcheck.err || {
++		v "Not a JRDU4311 bank image: $(cat /tmp/jrdu-cvcheck.err)"
++		v "Use the owrt_bank2*.img made by mkcvimg.py."
++		return 1
++	}
++	jrdu_log "Image check passed: $1"
++	return 0
++}
++
++jrdu_do_upgrade() {
++	local img="$1" size want got try p
++
++	p=$(jrdu_persist)
++	size=$(wc -c < "$img")
++	want=$(md5sum "$img" | cut -d' ' -f1)
++	jrdu_log "Upgrade: $img, $size bytes, md5 $want, persist at $p"
++
++	# Wipe settings at the next boot unless they are to be kept.
++	if [ -z "$UPGRADE_BACKUP" ]; then
++		if touch "$p/.reset"; then
++			jrdu_log "Settings will be reset at the next boot."
++		else
++			jrdu_log "Could not mark persist for reset; settings are kept."
++		fi
++	fi
++
++	# The upgrade takes about as long as the 30 s watchdog timeout. Stop the
++	# hardware watchdog (WDTCNR 0xA5xxxxxx) so it cannot reset the board
++	# halfway through the write; the reboot afterwards resets it anyway.
++	busybox devmem 0x1800311C 32 0xA5240000 2>/dev/null &&
++		jrdu_log "Hardware watchdog stopped for the write."
++
++	for try in 1 2 3; do
++		jrdu_log "Writing bank 2, try $try..."
++		sync
++		snand setfeat 0xb0 0x10 >/dev/null &&
++		snand erase $JRDU_BANK $JRDU_BANK_SIZE &&
++		snand write $JRDU_BANK "$img" || {
++			jrdu_log "snand failed (exit $?)."
++			continue
++		}
++		got=$(snand read $JRDU_BANK "$size" | md5sum | cut -d' ' -f1)
++		[ "$got" = "$want" ] && {
++			jrdu_log "Bank 2 verified (md5 $want)."
++			sync
++			return 0
++		}
++		jrdu_log "Verify failed: read back $got, expected $want."
++	done
++
++	jrdu_log "Bank 2 could not be written; recover over the serial console."
++	sync
++	exit 1
++}
++
++jrdu_copy_config() {
++	v "Settings stay on the persist partition."
++}
+
+--- base/target/linux/rtl819x/base-files/lib/upgrade/platform.sh
++++ new/target/linux/rtl819x/base-files/lib/upgrade/platform.sh
+@@ -37,7 +37,8 @@
+ # "dual boot utility" mentions banks). Since v0.2 there is no bank 2 in the
+ # layout at all: 0x600000..0x1000000 belongs to rootfs_data.
+ 
+-REQUIRE_IMAGE_METADATA=1
++# The JRDU4311 bank image has no fwtool metadata; see jrdu4311.sh.
++if jrdu_board; then REQUIRE_IMAGE_METADATA=0; else REQUIRE_IMAGE_METADATA=1; fi
+ 
+ # Переменные платы: KERNEL_SIZE, ROOTFS_SIZE, MAGIC (первые 4 байта образа),
+ # SIG (та же сигнатура текстом) и MODEL (имя профиля для сообщений).
+@@ -69,6 +70,7 @@
+ }
+ 
+ platform_check_image() {
++	jrdu_board && { jrdu_check_image "$@"; return $?; }
+ 	local img="$1"
+ 	local size magic burn sq
+ 
+@@ -114,6 +116,7 @@
+ }
+ 
+ platform_do_upgrade() {
++	jrdu_board && { jrdu_do_upgrade "$@"; return $?; }
+ 	local img="$1"
+ 	local kblocks
+ 
+@@ -150,6 +153,7 @@
+ # Сохранённые настройки кладём в чистый rootfs_data файлом sysupgrade.tgz;
+ # mount_root перенесёт его в overlay, а preinit распакует при загрузке.
+ platform_copy_config() {
++	jrdu_board && { jrdu_copy_config; return 0; }
+ 	v "Saving config to rootfs_data..."
+ 	mtd jffs2write "$UPGRADE_BACKUP" rootfs_data
+ }
+
+--- base/target/linux/rtl819x/config-6.18
++++ new/target/linux/rtl819x/config-6.18
+@@ -1 +1,11 @@
+ CONFIG_NVMEM=y
++CONFIG_SPI_REALTEK_SNAND=y
++CONFIG_MTD_SPI_NAND=y
++CONFIG_MTD_NAND_CORE=y
++CONFIG_MTD_NAND_ECC=y
++CONFIG_REGMAP_MMIO=y
++CONFIG_MTD_UBI=y
++CONFIG_MTD_UBI_WL_THRESHOLD=4096
++CONFIG_MTD_UBI_BEB_LIMIT=20
++CONFIG_UBIFS_FS=y
++# CONFIG_MTD_UBI_BLOCK is not set
+
+--- base/target/linux/rtl819x/dts/rtl8197f_comtrend_jrdu4311.dts
++++ new/target/linux/rtl819x/dts/rtl8197f_comtrend_jrdu4311.dts
+@@ -0,0 +1,85 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * Comtrend JRDU4311 (Jio RMDU) - RTL8197F-VG, 64 MiB DDR2, 128 MiB SPI-NAND
++ * (MX35LF1GE4AB, not supported yet), external RTL8370B switch.
++ *
++ * Bring-up DTS for RAM (initramfs) boot only: no flash, no switch driver.
++ * The bootloader's recovery path initialises the RTL8370B, so the SoC NIC
++ * alone is enough for a first link test.
++ */
++/dts-v1/;
++
++#include "RTL8197FVG.dtsi"
++
++/ {
++	compatible = "comtrend,jrdu4311", "realtek,rtl8197f-soc";
++	model = "Comtrend JRDU4311";
++
++	memory {
++		device_type = "memory";
++		reg = <0x0 0x4000000>;
++	};
++
++	chosen {
++		bootargs = "console=ttyS0,38400 keep_bootcon loglevel=8";
++	};
++};
++
++&ethernet {
++	status = "okay";
++};
++
++&gpio0 {
++	status = "okay";
++};
++
++&gpio1 {
++	status = "okay";
++};
++
++/*
++ * SPI-NAND (Macronix MX35LF1GE4AB, 128 MiB) on the SoC's own SPI-NAND
++ * controller at 0x1801a400. Register layout matches the RTL930x controller
++ * (stock kernel __spi_nand_pio_cmd uses 0xb801a404/a408/a410/a414/a440).
++ * Stock polls the controller, so no interrupt is given.
++ *
++ * Whole chip read-only for now: the stock firmware remaps bad blocks with
++ * its own table, so logical stock partition offsets are not physical ones.
++ */
++/ {
++	snand: spi@1801a400 {
++		compatible = "realtek,rtl8197f-snand";
++		reg = <0x1801a400 0x44>;
++		#address-cells = <1>;
++		#size-cells = <0>;
++
++		flash@0 {
++			compatible = "spi-nand";
++			reg = <0>;
++			spi-max-frequency = <25000000>;
++			spi-tx-bus-width = <1>;
++			spi-rx-bus-width = <1>;
++
++			partitions {
++				compatible = "fixed-partitions";
++				#address-cells = <1>;
++				#size-cells = <1>;
++
++				partition@0 {
++					label = "nand-all";
++					reg = <0x0 0x8000000>;
++					read-only;
++				};
++
++				/*
++				 * Erased, unused space inside the stock rootfs2 area.
++				 * OpenWrt keeps its persistent UBI (settings overlay) here.
++				 */
++				partition@4000000 {
++					label = "persist";
++					reg = <0x4000000 0x1000000>;
++				};
++			};
++		};
++	};
++};
+
+--- base/target/linux/rtl819x/files-6.18/arch/mips/realtek/Makefile
++++ new/target/linux/rtl819x/files-6.18/arch/mips/realtek/Makefile
+@@ -4,3 +4,4 @@
+ 
+ obj-$(CONFIG_SOC_RTL8197D) += rtl819x-timer.o
+ obj-$(CONFIG_SOC_RTL8196E) += rtl819x-timer.o
++
+
+--- base/target/linux/rtl819x/files-6.18/arch/mips/realtek/gpio.c
++++ new/target/linux/rtl819x/files-6.18/arch/mips/realtek/gpio.c
+@@ -55,7 +55,7 @@
+ 
+ 	/* ВРЕМЕННО (29.08): CNR читается обратно после записи.
+ 	 * Не погас бит — значит до железа не дошло. */
+-	pr_info("realtek-gpio: linia %u zaproshena, CNR=%08x DIR=%08x DAT=%08x\n",
++	pr_debug("realtek-gpio: linia %u zaproshena, CNR=%08x DIR=%08x DAT=%08x\n",
+ 		gpio_pin,
+ 		realtek_gpio_read(ctrl, 0x00),
+ 		realtek_gpio_read(ctrl, 0x08),
+
+--- base/target/linux/rtl819x/files-6.18/arch/mips/realtek/rtl819x-wdt.c
++++ new/target/linux/rtl819x/files-6.18/arch/mips/realtek/rtl819x-wdt.c
+@@ -0,0 +1,127 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++/*
++ * Watchdog for the RTL8197F (Comtrend JRDU4311).
++ *
++ * WDTCNR at 0x1800311C, values taken from the stock Comtrend R1.0.8 kernel:
++ *   bits 31:24  0xA5 stops the watchdog, anything else runs it
++ *   bit  23     write 1 to restart the count (kick)
++ *   bits 22:21  OVSEL low bits, bits 18:17 OVSEL high bits; the watchdog
++ *               fires after 2^(15 + OVSEL) ticks
++ * The tick is the 200 MHz bus clock divided by the CDBR divisor (0x18003118,
++ * bits 31:16; 14 on this board). Stock uses 2^24 ticks (0x00240000), about
++ * 1.17 s, the longest it offers. That is shorter than the user-space ping
++ * interval, so the watchdog core kicks the hardware twice a second while user
++ * space (procd) keeps pinging /dev/watchdog. If user space stops pinging for
++ * "timeout" seconds, or the kernel locks up, the board resets.
++ *
++ * Built into the kernel (arch/mips/realtek/, CONFIG_WATCHDOG_CORE): procd
++ * opens /dev/watchdog early in boot, before modules are loaded, so a module
++ * would never be used. Boot parameter: rtl819x_wdt.timeout=<seconds>.
++ */
++#include <linux/io.h>
++#include <linux/module.h>
++#include <linux/watchdog.h>
++
++#define RTL819X_CDBR		0x18003118
++#define CDBR_OFF		0x0
++#define WDTCNR_OFF		0x4
++
++#define WDT_STOP		(0xa5u << 24)
++#define WDT_KICK		BIT(23)
++#define WDT_OVSEL_2_24		((2u << 17) | (1u << 21))	/* 0x00240000 */
++
++#define BUS_HZ			200000000u
++#define DEFAULT_TIMEOUT		30
++
++static bool nowayout = WATCHDOG_NOWAYOUT;
++module_param(nowayout, bool, 0);
++MODULE_PARM_DESC(nowayout, "Watchdog cannot be stopped once started");
++
++static unsigned int timeout = DEFAULT_TIMEOUT;
++module_param(timeout, uint, 0);
++MODULE_PARM_DESC(timeout, "Watchdog timeout in seconds (default 30)");
++
++static void __iomem *base;
++
++static int rtl819x_wdt_start(struct watchdog_device *wdd)
++{
++	writel(WDT_OVSEL_2_24 | WDT_KICK, base + WDTCNR_OFF);
++	return 0;
++}
++
++static int rtl819x_wdt_stop(struct watchdog_device *wdd)
++{
++	writel(WDT_STOP | WDT_OVSEL_2_24, base + WDTCNR_OFF);
++	return 0;
++}
++
++static int rtl819x_wdt_ping(struct watchdog_device *wdd)
++{
++	writel(readl(base + WDTCNR_OFF) | WDT_KICK, base + WDTCNR_OFF);
++	return 0;
++}
++
++static int rtl819x_wdt_set_timeout(struct watchdog_device *wdd, unsigned int t)
++{
++	wdd->timeout = t;
++	return 0;
++}
++
++static const struct watchdog_info rtl819x_wdt_info = {
++	.options = WDIOF_KEEPALIVEPING | WDIOF_SETTIMEOUT | WDIOF_MAGICCLOSE,
++	.identity = "RTL819x watchdog",
++};
++
++static const struct watchdog_ops rtl819x_wdt_ops = {
++	.owner = THIS_MODULE,
++	.start = rtl819x_wdt_start,
++	.stop = rtl819x_wdt_stop,
++	.ping = rtl819x_wdt_ping,
++	.set_timeout = rtl819x_wdt_set_timeout,
++};
++
++static struct watchdog_device rtl819x_wdt_dev = {
++	.info = &rtl819x_wdt_info,
++	.ops = &rtl819x_wdt_ops,
++	.min_timeout = 2,
++	.max_timeout = 3600,
++};
++
++static int __init rtl819x_wdt_init(void)
++{
++	unsigned int div, hw_ms;
++	int ret;
++
++	base = ioremap(RTL819X_CDBR, 8);
++	if (!base)
++		return -ENOMEM;
++
++	div = readl(base + CDBR_OFF) >> 16;
++	if (!div)
++		div = 14;
++	/* 2^24 ticks of BUS_HZ / div, in ms */
++	hw_ms = (u32)div_u64((u64)(1u << 24) * div * 1000, BUS_HZ);
++
++	/* Kick at a third of the hardware period, well inside it. */
++	rtl819x_wdt_dev.max_hw_heartbeat_ms = hw_ms * 2 / 3;
++	rtl819x_wdt_dev.timeout = timeout;
++	watchdog_set_nowayout(&rtl819x_wdt_dev, nowayout);
++	watchdog_stop_on_reboot(&rtl819x_wdt_dev);
++
++	/* Make sure it is stopped until someone opens it. */
++	rtl819x_wdt_stop(&rtl819x_wdt_dev);
++
++	ret = watchdog_register_device(&rtl819x_wdt_dev);
++	if (ret) {
++		iounmap(base);
++		return ret;
++	}
++	pr_info("rtl819x-wdt: hardware period %u ms (divisor %u), timeout %u s\n",
++		hw_ms, div, rtl819x_wdt_dev.timeout);
++	return 0;
++}
++
++device_initcall(rtl819x_wdt_init);
++
++MODULE_DESCRIPTION("RTL8197F watchdog (Comtrend JRDU4311)");
++MODULE_LICENSE("GPL");
+
+--- base/target/linux/rtl819x/files-6.18/drivers/net/ethernet/rtl819x_eth.c
++++ new/target/linux/rtl819x/files-6.18/drivers/net/ethernet/rtl819x_eth.c
+@@ -1157,6 +1157,30 @@
+ 	return 0;
+ }
+ 
++/*
++ * Comtrend JRDU4311: let a VLAN that the external RTL8370B sends to the CPU
++ * tagged reach eth0.<vid>. This switch drops tagged frames of VLANs missing
++ * from its table, so each such VLAN needs a row with port 0 (RGMII to the
++ * RTL8370B) and the CPU port 8, both tagged. Verified live on 2026-12-04
++ * with VLAN 2. VLAN 8 already has that row (set up above, it is also the
++ * PVID of untagged frames) and VLAN 9 carries all transmitted frames, so
++ * those two are only adjusted, never removed. Called by the rtl8370b
++ * swconfig driver.
++ */
++int rtl819x_intsw_cpu_vlan(u16 vid, bool tagged);
++int rtl819x_intsw_cpu_vlan(u16 vid, bool tagged)
++{
++	if (vid == 0 || vid >= 4096)
++		return -EINVAL;
++	if (vid == RTL_WAN_VID)
++		return 0;
++	if (vid == RTL_NASH_VID)
++		return rtl819x_intsw_zapis_vlan(vid, RTL_LAN_PORTY,
++						tagged ? 0x01E : 0x11E, 0);
++	return rtl819x_intsw_zapis_vlan(vid, tagged ? 0x101 : 0, 0, 0);
++}
++EXPORT_SYMBOL_GPL(rtl819x_intsw_cpu_vlan);
++
+ 
+ /*
+  * Строка таблицы L2 (MAC -> порты) внутреннего свитча. Формат и хеш строки —
+@@ -1353,6 +1377,8 @@
+ 
+ static struct net_device *rtl819x_dev;	/* для MAC роутера в router_set */
+ 
++static void rtl819x_jrdu4311_fixup(void);
++
+ static void rtl819x_router_set(bool on)
+ {
+ 	int ret;
+@@ -1390,6 +1416,8 @@
+ 		ret = rtl819x_intsw_zapis_vlan(RTL_NASH_VID, RTL_LAN_PORTY,
+ 					       0x11E, 0);
+ 	}
++	if (!on)
++		rtl819x_jrdu4311_fixup();
+ 	pr_info("rtl819x: router mode %s (vlan %d) MACCR1=%08x P0GMIICR=%08x PVCR0=%08x\n",
+ 		on ? "ON" : "off", ret, rtl_sw_r(0xBB804058),
+ 		rtl_sw_r(0xBB80414C), rtl_sw_r(RTL_PVCR(0)));
+@@ -1609,6 +1637,30 @@
+ 	.proc_write   = rtl819x_hs_zapis,
+ };
+ 
++
++/*
++ * Comtrend JRDU4311: the external RTL8370B is left configured by the
++ * bootloader (all front ports in one untagged VLAN, CPU on port 9 with
++ * RGMII forced to 1G). Receive only works with the bootloader's own
++ * port 0 RGMII setting (P0GMIICR = 0x00037D50, no CPU-tag strip and no
++ * extra delay bits) and with every internal port on PVID 8, which is
++ * what the bootloader programs. Values taken from a register-block diff
++ * between the live bootloader and this driver on 2026-12-03.
++ */
++static void rtl819x_jrdu4311_fixup(void)
++{
++	unsigned int port;
++
++	if (!of_machine_is_compatible("comtrend,jrdu4311"))
++		return;
++	rtl_sw_w(0xBB80414C, 0x00037D50);
++	for (port = 0; port <= 5; port++)
++		rtl819x_intsw_pvid(port, 8);
++	rtl819x_intsw_pvid(8, 1);
++	pr_info("rtl819x: JRDU4311 fixup P0GMIICR=%08x PVCR0=%08x\n",
++		rtl_sw_r(0xBB80414C), rtl_sw_r(RTL_PVCR(0)));
++}
++
+ static void rtl819x_intsw_nastroit(void)
+ {
+ 	unsigned int port;
+@@ -1758,6 +1810,7 @@
+ 	 * в нём маска портов FFFF, у нас был ноль.
+ 	 */
+ 	rtl_sw_w(0xBB804008, 0x4000FFFF);
++	rtl819x_jrdu4311_fixup();
+ 
+ 	/*
+ 	 * Снимок всего блока регистров коммутатора - для сличения с тем, что
+
+--- base/target/linux/rtl819x/files-6.18/drivers/spi/spi-realtek-rtl-snand.c
++++ new/target/linux/rtl819x/files-6.18/drivers/spi/spi-realtek-rtl-snand.c
+@@ -0,0 +1,445 @@
++// SPDX-License-Identifier: GPL-2.0-only
++
++#include <linux/completion.h>
++#include <linux/dma-mapping.h>
++#include <linux/interrupt.h>
++#include <linux/mod_devicetable.h>
++#include <linux/platform_device.h>
++#include <linux/regmap.h>
++#include <linux/spi/spi.h>
++#include <linux/spi/spi-mem.h>
++
++#define SNAFCFR 0x00
++#define   SNAFCFR_DMA_IE BIT(20)
++#define SNAFCCR 0x04
++#define SNAFWCMR 0x08
++#define SNAFRCMR 0x0c
++#define SNAFRDR 0x10
++#define SNAFWDR 0x14
++#define SNAFDTR 0x18
++#define SNAFDRSAR 0x1c
++#define SNAFDIR 0x20
++#define   SNAFDIR_DMA_IP BIT(0)
++#define SNAFDLR 0x24
++#define SNAFSR 0x40
++#define  SNAFSR_NFCOS BIT(3)
++#define  SNAFSR_NFDRS BIT(2)
++#define  SNAFSR_NFDWS BIT(1)
++
++#define CMR_LEN(len) ((len) - 1)
++#define CMR_WID(width) (((width) >> 1) << 28)
++
++struct rtl_snand {
++	struct device *dev;
++	struct regmap *regmap;
++	struct completion comp;
++	int irq;	/* < 0: no interrupt, poll DMA status (RTL8197F) */
++};
++
++static irqreturn_t rtl_snand_irq(int irq, void *data)
++{
++	struct rtl_snand *snand = data;
++	u32 val = 0;
++
++	regmap_read(snand->regmap, SNAFSR, &val);
++	if (val & (SNAFSR_NFCOS | SNAFSR_NFDRS | SNAFSR_NFDWS))
++		return IRQ_NONE;
++
++	regmap_write(snand->regmap, SNAFDIR, SNAFDIR_DMA_IP);
++	complete(&snand->comp);
++
++	return IRQ_HANDLED;
++}
++
++static bool rtl_snand_supports_op(struct spi_mem *mem,
++				  const struct spi_mem_op *op)
++{
++	if (!spi_mem_default_supports_op(mem, op))
++		return false;
++	if (op->cmd.nbytes != 1 || op->cmd.buswidth != 1)
++		return false;
++	return true;
++}
++
++static void rtl_snand_set_cs(struct rtl_snand *snand, int cs, bool active)
++{
++	u32 val;
++
++	if (active)
++		val = ~(1 << (4 * cs));
++	else
++		val = ~0;
++
++	regmap_write(snand->regmap, SNAFCCR, val);
++}
++
++static int rtl_snand_wait_ready(struct rtl_snand *snand)
++{
++	u32 val;
++
++	return regmap_read_poll_timeout(snand->regmap, SNAFSR, val, !(val & SNAFSR_NFCOS),
++					0, 2 * USEC_PER_MSEC);
++}
++
++static int rtl_snand_xfer_head(struct rtl_snand *snand, int cs, const struct spi_mem_op *op)
++{
++	int ret;
++	u32 val, len = 0;
++
++	rtl_snand_set_cs(snand, cs, true);
++
++	val = op->cmd.opcode << 24;
++	len = 1;
++	if (op->addr.nbytes && op->addr.buswidth == 1) {
++		val |= op->addr.val << ((3 - op->addr.nbytes) * 8);
++		len += op->addr.nbytes;
++	}
++
++	ret = rtl_snand_wait_ready(snand);
++	if (ret)
++		return ret;
++
++	ret = regmap_write(snand->regmap, SNAFWCMR, CMR_LEN(len));
++	if (ret)
++		return ret;
++
++	ret = regmap_write(snand->regmap, SNAFWDR, val);
++	if (ret)
++		return ret;
++
++	ret = rtl_snand_wait_ready(snand);
++	if (ret)
++		return ret;
++
++	if (op->addr.buswidth > 1) {
++		val = op->addr.val << ((3 - op->addr.nbytes) * 8);
++		len = op->addr.nbytes;
++
++		ret = regmap_write(snand->regmap, SNAFWCMR,
++				   CMR_WID(op->addr.buswidth) | CMR_LEN(len));
++		if (ret)
++			return ret;
++
++		ret = regmap_write(snand->regmap, SNAFWDR, val);
++		if (ret)
++			return ret;
++
++		ret = rtl_snand_wait_ready(snand);
++		if (ret)
++			return ret;
++	}
++
++	if (op->dummy.nbytes) {
++		val = 0;
++
++		ret = regmap_write(snand->regmap, SNAFWCMR,
++				   CMR_WID(op->dummy.buswidth) | CMR_LEN(op->dummy.nbytes));
++		if (ret)
++			return ret;
++
++		ret = regmap_write(snand->regmap, SNAFWDR, val);
++		if (ret)
++			return ret;
++
++		ret = rtl_snand_wait_ready(snand);
++		if (ret)
++			return ret;
++	}
++
++	return 0;
++}
++
++static void rtl_snand_xfer_tail(struct rtl_snand *snand, int cs)
++{
++	rtl_snand_set_cs(snand, cs, false);
++}
++
++static int rtl_snand_xfer(struct rtl_snand *snand, int cs, const struct spi_mem_op *op)
++{
++	unsigned int pos, nbytes;
++	int ret;
++	u32 val, len = 0;
++
++	ret = rtl_snand_xfer_head(snand, cs, op);
++	if (ret)
++		goto out_deselect;
++
++	if (op->data.dir == SPI_MEM_DATA_IN) {
++		pos = 0;
++		len = op->data.nbytes;
++
++		while (pos < len) {
++			nbytes = len - pos;
++			if (nbytes > 4)
++				nbytes = 4;
++
++			ret = rtl_snand_wait_ready(snand);
++			if (ret)
++				goto out_deselect;
++
++			ret = regmap_write(snand->regmap, SNAFRCMR,
++					   CMR_WID(op->data.buswidth) | CMR_LEN(nbytes));
++			if (ret)
++				goto out_deselect;
++
++			ret = rtl_snand_wait_ready(snand);
++			if (ret)
++				goto out_deselect;
++
++			ret = regmap_read(snand->regmap, SNAFRDR, &val);
++			if (ret)
++				goto out_deselect;
++
++			{
++				/* controller shifts data MSB first; keep byte order on little-endian CPUs */
++				__be32 tmp = cpu_to_be32(val);
++
++				memcpy(op->data.buf.in + pos, &tmp, nbytes);
++			}
++
++			pos += nbytes;
++		}
++	} else if (op->data.dir == SPI_MEM_DATA_OUT) {
++		pos = 0;
++		len = op->data.nbytes;
++
++		while (pos < len) {
++			nbytes = len - pos;
++			if (nbytes > 4)
++				nbytes = 4;
++
++			{
++				__be32 tmp = 0;
++
++				memcpy(&tmp, op->data.buf.out + pos, nbytes);
++				val = be32_to_cpu(tmp);
++			}
++
++			pos += nbytes;
++
++			ret = regmap_write(snand->regmap, SNAFWCMR, CMR_LEN(nbytes));
++			if (ret)
++				goto out_deselect;
++
++			ret = regmap_write(snand->regmap, SNAFWDR, val);
++			if (ret)
++				goto out_deselect;
++
++			ret = rtl_snand_wait_ready(snand);
++			if (ret)
++				goto out_deselect;
++		}
++	}
++
++out_deselect:
++	rtl_snand_xfer_tail(snand, cs);
++
++	if (ret)
++		dev_err(snand->dev, "transfer failed %d\n", ret);
++
++	return ret;
++}
++
++static int rtl_snand_dma_xfer(struct rtl_snand *snand, int cs, const struct spi_mem_op *op)
++{
++	unsigned int pos, nbytes;
++	int ret;
++	dma_addr_t buf_dma;
++	enum dma_data_direction dir;
++	u32 trig, len, maxlen;
++
++	ret = rtl_snand_xfer_head(snand, cs, op);
++	if (ret)
++		goto out_deselect;
++
++	if (op->data.dir == SPI_MEM_DATA_IN) {
++		maxlen = 2080;
++		dir = DMA_FROM_DEVICE;
++		trig = 0;
++	} else if (op->data.dir == SPI_MEM_DATA_OUT) {
++		maxlen = 520;
++		dir = DMA_TO_DEVICE;
++		trig = 1;
++	} else {
++		ret = -EOPNOTSUPP;
++		goto out_deselect;
++	}
++
++	buf_dma = dma_map_single(snand->dev, op->data.buf.in, op->data.nbytes, dir);
++	ret = dma_mapping_error(snand->dev, buf_dma);
++	if (ret)
++		goto out_deselect;
++
++	ret = regmap_write(snand->regmap, SNAFDIR, SNAFDIR_DMA_IP);
++	if (ret)
++		goto out_unmap;
++
++	if (snand->irq >= 0) {
++		ret = regmap_update_bits(snand->regmap, SNAFCFR, SNAFCFR_DMA_IE, SNAFCFR_DMA_IE);
++		if (ret)
++			goto out_unmap;
++	}
++
++	pos = 0;
++	len = op->data.nbytes;
++
++	while (pos < len) {
++		nbytes = len - pos;
++		if (nbytes > maxlen)
++			nbytes = maxlen;
++
++		reinit_completion(&snand->comp);
++
++		ret = regmap_write(snand->regmap, SNAFDRSAR, buf_dma + pos);
++		if (ret)
++			goto out_disable_int;
++
++		pos += nbytes;
++
++		ret = regmap_write(snand->regmap, SNAFDLR,
++				CMR_WID(op->data.buswidth) | nbytes);
++		if (ret)
++			goto out_disable_int;
++
++		ret = regmap_write(snand->regmap, SNAFDTR, trig);
++		if (ret)
++			goto out_disable_int;
++
++		if (snand->irq < 0) {
++			u32 dir;
++
++			ret = regmap_read_poll_timeout(snand->regmap, SNAFDIR, dir,
++						       dir & SNAFDIR_DMA_IP, 0, 20000);
++			if (!ret)
++				ret = rtl_snand_wait_ready(snand);
++			regmap_write(snand->regmap, SNAFDIR, SNAFDIR_DMA_IP);
++		} else if (!wait_for_completion_timeout(&snand->comp, usecs_to_jiffies(20000))) {
++			ret = -ETIMEDOUT;
++		}
++
++		if (ret)
++			goto out_disable_int;
++	}
++
++out_disable_int:
++	regmap_update_bits(snand->regmap, SNAFCFR, SNAFCFR_DMA_IE, 0);
++out_unmap:
++	dma_unmap_single(snand->dev, buf_dma, op->data.nbytes, dir);
++out_deselect:
++	rtl_snand_xfer_tail(snand, cs);
++
++	if (ret)
++		dev_err(snand->dev, "transfer failed %d\n", ret);
++
++	return ret;
++}
++
++static bool rtl_snand_dma_op(const struct spi_mem_op *op)
++{
++	switch (op->data.dir) {
++	case SPI_MEM_DATA_IN:
++	case SPI_MEM_DATA_OUT:
++		return op->data.nbytes > 32;
++	default:
++		return false;
++	}
++}
++
++static int rtl_snand_exec_op(struct spi_mem *mem, const struct spi_mem_op *op)
++{
++	struct rtl_snand *snand = spi_controller_get_devdata(mem->spi->controller);
++	int cs = spi_get_chipselect(mem->spi, 0);
++
++	dev_dbg(snand->dev, "cs %d op cmd %02x %d:%d, dummy %d:%d, addr %08llx@%d:%d, data %d:%d\n",
++		cs, op->cmd.opcode,
++		op->cmd.buswidth, op->cmd.nbytes, op->dummy.buswidth,
++		op->dummy.nbytes, op->addr.val, op->addr.buswidth,
++		op->addr.nbytes, op->data.buswidth, op->data.nbytes);
++
++	/* RTL8197F: DMA completion never shows up in SNAFDIR, use PIO only */
++	if (snand->irq >= 0 && rtl_snand_dma_op(op))
++		return rtl_snand_dma_xfer(snand, cs, op);
++	else
++		return rtl_snand_xfer(snand, cs, op);
++}
++
++static const struct spi_controller_mem_ops rtl_snand_mem_ops = {
++	.supports_op = rtl_snand_supports_op,
++	.exec_op = rtl_snand_exec_op,
++};
++
++static const struct of_device_id rtl_snand_match[] = {
++	{ .compatible = "realtek,rtl8197f-snand" },
++	{ .compatible = "realtek,rtl9301-snand" },
++	{ .compatible = "realtek,rtl9302b-snand" },
++	{ .compatible = "realtek,rtl9302c-snand" },
++	{ .compatible = "realtek,rtl9303-snand" },
++	{},
++};
++MODULE_DEVICE_TABLE(of, rtl_snand_match);
++
++static int rtl_snand_probe(struct platform_device *pdev)
++{
++	struct rtl_snand *snand;
++	struct device *dev = &pdev->dev;
++	struct spi_controller *ctrl;
++	void __iomem *base;
++	const struct regmap_config rc = {
++		.reg_bits	= 32,
++		.val_bits	= 32,
++		.reg_stride	= 4,
++	};
++	int irq, ret;
++
++	ctrl = devm_spi_alloc_host(dev, sizeof(*snand));
++	if (!ctrl)
++		return -ENOMEM;
++
++	snand = spi_controller_get_devdata(ctrl);
++	snand->dev = dev;
++
++	base = devm_platform_ioremap_resource(pdev, 0);
++	if (IS_ERR(base))
++		return PTR_ERR(base);
++
++	snand->regmap = devm_regmap_init_mmio(dev, base, &rc);
++	if (IS_ERR(snand->regmap))
++		return PTR_ERR(snand->regmap);
++
++	init_completion(&snand->comp);
++
++	irq = platform_get_irq_optional(pdev, 0);
++	snand->irq = irq;
++
++	ret = dma_set_mask(snand->dev, DMA_BIT_MASK(32));
++	if (ret)
++		return dev_err_probe(dev, ret, "failed to set DMA mask\n");
++
++	if (irq >= 0) {
++		ret = devm_request_irq(dev, irq, rtl_snand_irq, 0, "rtl-snand", snand);
++		if (ret)
++			return dev_err_probe(dev, ret, "failed to request irq\n");
++	} else {
++		dev_info(dev, "no interrupt, polling DMA completion\n");
++	}
++
++	ctrl->num_chipselect = 2;
++	ctrl->mem_ops = &rtl_snand_mem_ops;
++	ctrl->bits_per_word_mask = SPI_BPW_MASK(8);
++	ctrl->mode_bits = SPI_RX_DUAL | SPI_RX_QUAD | SPI_TX_DUAL | SPI_TX_QUAD;
++	device_set_node(&ctrl->dev, dev_fwnode(dev));
++
++	return devm_spi_register_controller(dev, ctrl);
++}
++
++static struct platform_driver rtl_snand_driver = {
++	.driver = {
++		.name = "realtek-rtl-snand",
++		.of_match_table = rtl_snand_match,
++	},
++	.probe = rtl_snand_probe,
++};
++module_platform_driver(rtl_snand_driver);
++
++MODULE_DESCRIPTION("Realtek SPI-NAND Flash Controller Driver");
++MODULE_LICENSE("GPL");
+
+--- base/target/linux/rtl819x/image/rtl8197f.mk
++++ new/target/linux/rtl819x/image/rtl8197f.mk
+@@ -43,3 +43,16 @@
+   IMAGE/tftp-factory.bin := ts7022-tftp
+ endef
+ TARGET_DEVICES += transerv_ts7022
++
++# Comtrend JRDU4311 (Jio RMDU) - RTL8197F-VG, 64 MiB RAM, SPI-NAND.
++# RAM-boot bring-up only: the initramfs kernel is left WITHOUT the cvimg
++# header so the stock bootloader's TFTP server only loads it to RAM and
++# never treats it as a flashable image. Boot it with "J 80a00000".
++define Device/comtrend_jrdu4311
++  SOC := rtl8197f
++  DEVICE_VENDOR := Comtrend
++  DEVICE_MODEL := JRDU4311
++  KERNEL_INITRAMFS := kernel-bin | append-dtb | lzma | loader-cmdline-compile
++  IMAGES :=
++endef
++TARGET_DEVICES += comtrend_jrdu4311
+
+--- base/target/linux/rtl819x/patches-6.18/950-spi-realtek-snand-allow-rtl819x.patch
++++ new/target/linux/rtl819x/patches-6.18/950-spi-realtek-snand-allow-rtl819x.patch
+@@ -0,0 +1,19 @@
++From: JRDU4311 port
++Subject: spi: realtek-snand: allow building for RTL819x (RTL8197F)
++
++The RTL8197F has the same SPI-NAND controller as the RTL930x switches.
++The driver uses devm_regmap_init_mmio(), so it also needs REGMAP_MMIO.
++
++--- a/drivers/spi/Kconfig
+++++ b/drivers/spi/Kconfig
++@@ -892,8 +892,9 @@ config SPI_PXA2XX_PCI
++ 
++ config SPI_REALTEK_SNAND
++ 	tristate "Realtek SPI-NAND Flash Controller"
++-	depends on MACH_REALTEK_RTL || COMPILE_TEST
+++	depends on MACH_REALTEK_RTL || SOC_RTL8197F || COMPILE_TEST
++ 	select REGMAP
+++	select REGMAP_MMIO
++ 	help
++ 	  This enables support for the SPI-NAND Flash controller on
++ 	  Realtek SoCs.
+
+--- base/target/linux/rtl819x/rtl8197f/config-6.18
++++ new/target/linux/rtl819x/rtl8197f/config-6.18
+@@ -247,3 +247,4 @@
+ CONFIG_WEXT_CORE=y
+ CONFIG_WEXT_PRIV=y
+ CONFIG_WEXT_PROC=y
++CONFIG_WATCHDOG_CORE=y

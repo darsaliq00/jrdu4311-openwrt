@@ -1,0 +1,36 @@
+#!/bin/sh /etc/rc.common
+# Comtrend JRDU4311: bring up the PoE/power MCU (TI MSP430) the way the
+# stock firmware does, so /usr/sbin/jrdu-mcu can talk to it.
+#  - pinmux register 0x18000844 puts the MCU pins in GPIO mode
+#    (I2C SCK/SDA on gpiochip1 lines 1 and 2)
+#  - line 3 (INT_MCU) is driven low, line 4 is an input
+#  - line 25 (BSL) is held low so the MCU never enters its bootloader
+#  - line 22 (NRST) is pulsed low, then released, to start the MCU
+# Nothing is sent to the MCU here: the eFuse (PoE out on port 8) is left
+# in the MCU's own default state.
+START=11
+
+BASE=
+for c in /sys/class/gpio/gpiochip*; do
+	[ "$(cat $c/label 2>/dev/null)" = 1800351c.gpio-controller ] && BASE=$(cat $c/base)
+done
+
+gpio_out() {
+	[ -d /sys/class/gpio/gpio$1 ] || echo $1 > /sys/class/gpio/export
+	echo $2 > /sys/class/gpio/gpio$1/direction
+}
+
+start() {
+	[ -n "$BASE" ] || { echo "jrdu-mcu: gpio controller 1800351c not found" > /dev/kmsg; return 1; }
+	devmem 0x18000844 32 $(printf '0x%08x' $(( ($(devmem 0x18000844) & 0xff0) | 0x11111001 )))
+	gpio_out $((BASE + 3)) low
+	[ -d /sys/class/gpio/gpio$((BASE + 4)) ] || echo $((BASE + 4)) > /sys/class/gpio/export
+	echo in > /sys/class/gpio/gpio$((BASE + 4))/direction
+	gpio_out $((BASE + 25)) low
+	gpio_out $((BASE + 22)) low
+	sleep 1
+	echo 1 > /sys/class/gpio/gpio$((BASE + 22))/value
+	sleep 1
+	# Runs before the system log starts, so log to the kernel log.
+	echo "jrdu-mcu: $(/usr/sbin/jrdu-mcu fw_ver cur_supply_port 2>&1 | tr -s ' ' | tr '\n' ';')" > /dev/kmsg
+}

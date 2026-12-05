@@ -1,0 +1,9 @@
+# Build trees and outputs
+build/openwrt/
+build/ts7022/
+out/
+*.img
+*.bin
+*.ko
+__pycache__/
+*.pyc

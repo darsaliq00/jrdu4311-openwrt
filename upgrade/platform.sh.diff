@@ -1,0 +1,36 @@
+--- /root/platform.sh.orig	2026-12-04 09:21:37.823673197 +0000
++++ /root/owrt618/openwrt/target/linux/rtl819x/base-files/lib/upgrade/platform.sh	2026-12-04 09:21:37.833193917 +0000
+@@ -37,7 +37,8 @@
+ # "dual boot utility" mentions banks). Since v0.2 there is no bank 2 in the
+ # layout at all: 0x600000..0x1000000 belongs to rootfs_data.
+ 
+-REQUIRE_IMAGE_METADATA=1
++# The JRDU4311 bank image has no fwtool metadata; see jrdu4311.sh.
++if jrdu_board; then REQUIRE_IMAGE_METADATA=0; else REQUIRE_IMAGE_METADATA=1; fi
+ 
+ # Переменные платы: KERNEL_SIZE, ROOTFS_SIZE, MAGIC (первые 4 байта образа),
+ # SIG (та же сигнатура текстом) и MODEL (имя профиля для сообщений).
+@@ -69,6 +70,7 @@
+ }
+ 
+ platform_check_image() {
++	jrdu_board && { jrdu_check_image "$@"; return $?; }
+ 	local img="$1"
+ 	local size magic burn sq
+ 
+@@ -114,6 +116,7 @@
+ }
+ 
+ platform_do_upgrade() {
++	jrdu_board && { jrdu_do_upgrade "$@"; return $?; }
+ 	local img="$1"
+ 	local kblocks
+ 
+@@ -150,6 +153,7 @@
+ # Сохранённые настройки кладём в чистый rootfs_data файлом sysupgrade.tgz;
+ # mount_root перенесёт его в overlay, а preinit распакует при загрузке.
+ platform_copy_config() {
++	jrdu_board && { jrdu_copy_config; return 0; }
+ 	v "Saving config to rootfs_data..."
+ 	mtd jffs2write "$UPGRADE_BACKUP" rootfs_data
+ }

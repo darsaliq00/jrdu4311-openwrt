@@ -1,0 +1,26 @@
+#!/bin/sh
+# JRDU4311: switch0 is the RTL8370B (kmod-switch-rtl8370b). Ports 0-7 are
+# the front ports and port 9 is the CPU link on eth0. Installs made before
+# that driver existed keep a board.json and swconfig sections copied from
+# the TS-7022 (ports 0-4, CPU on 6) in the persistent overlay; with the
+# real driver those would cut the CPU off. Rebuild board.json from board.d
+# and start the switch from one VLAN with every port and the CPU untagged.
+[ "$(cat /tmp/sysinfo/board_name 2>/dev/null)" = "comtrend,jrdu4311" ] || exit 0
+
+rm -f /etc/board.json
+/bin/board_detect
+
+while uci -q delete network.@switch_vlan[0]; do :; done
+while uci -q delete network.@switch[0]; do :; done
+uci -q batch <<EOT
+add network switch
+set network.@switch[-1].name='switch0'
+set network.@switch[-1].reset='1'
+set network.@switch[-1].enable_vlan='1'
+add network switch_vlan
+set network.@switch_vlan[-1].device='switch0'
+set network.@switch_vlan[-1].vlan='1'
+set network.@switch_vlan[-1].ports='0 1 2 3 4 5 6 7 9'
+EOT
+uci commit network
+exit 0

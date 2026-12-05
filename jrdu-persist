@@ -1,0 +1,78 @@
+#!/bin/sh /etc/rc.common
+# Comtrend JRDU4311 runs OpenWrt as an initramfs, so nothing written to
+# the root filesystem survives a reboot. Keep the writable parts of the
+# root on a UBIFS volume in the "persist" MTD partition, mounted as
+# overlays before any other service starts, so settings and packages
+# installed with apk both survive a reboot. The partition is formatted
+# on first use. Runs before syslog, so messages go to the kernel log.
+#
+# /etc and /root always keep their changes. Packages live in the other
+# overlays (bin, sbin, lib, usr, www); those are cleared when a different
+# image boots, because packages and kernel modules from an older build
+# may not match the new one. /etc/apk/world still lists what was
+# installed, so "apk add $(cat /etc/apk/world)" puts it back.
+#
+# Factory reset: "jrdu-persist reset" from the shell, then reboot.
+START=05
+EXTRA_COMMANDS="reset status"
+EXTRA_HELP="	reset	Wipe all persistent changes at the next boot
+	status	Show persistent storage use"
+
+KEEP_DIRS="etc root"
+PKG_DIRS="bin sbin lib usr www"
+
+log() { echo "persist: $*" > /dev/kmsg; }
+
+image_id() {
+	# Changes with every image build.
+	cat /proc/version /etc/openwrt_version 2>/dev/null | md5sum | cut -c1-32
+}
+
+start() {
+	local mtd d id
+	mtd=$(grep '"persist"' /proc/mtd | cut -d: -f1 | tr -dc 0-9)
+	[ -n "$mtd" ] || { log "no persist partition"; return 1; }
+	if ! ubiattach -m "$mtd" -d 0 /dev/ubi_ctrl >/dev/null 2>&1; then
+		log "attach failed, erasing mtd$mtd"
+		mtd erase persist >/dev/null 2>&1
+		ubiattach -m "$mtd" -d 0 /dev/ubi_ctrl >/dev/null 2>&1 || { log "ubi attach failed"; return 1; }
+	fi
+	[ -e /dev/ubi0_0 ] || ubimkvol /dev/ubi0 -N data -m >/dev/null 2>&1 || { log "ubimkvol failed"; return 1; }
+	mkdir -p /persist
+	mount -t ubifs ubi0:data /persist || { log "mount failed"; return 1; }
+
+	if [ -e /persist/.reset ]; then
+		log "factory reset: clearing all persistent changes"
+		for d in $KEEP_DIRS $PKG_DIRS; do
+			rm -rf "/persist/$d" "/persist/.work-$d"
+		done
+		rm -f /persist/.reset /persist/.image
+	fi
+
+	id=$(image_id)
+	if [ -e /persist/.image ] && [ "$(cat /persist/.image)" != "$id" ]; then
+		log "new image: clearing installed packages (settings kept)"
+		for d in $PKG_DIRS; do
+			rm -rf "/persist/$d" "/persist/.work-$d"
+		done
+	fi
+	echo "$id" > /persist/.image
+
+	for d in $KEEP_DIRS $PKG_DIRS; do
+		[ -d "/$d" ] || continue
+		mkdir -p "/persist/$d" "/persist/.work-$d"
+		mount -t overlay overlay -o lowerdir=/$d,upperdir=/persist/$d,workdir=/persist/.work-$d /$d ||
+			log "overlay on /$d failed"
+	done
+	log "overlay on /etc /root /bin /sbin /lib /usr /www from mtd$mtd"
+}
+
+reset() {
+	[ -d /persist ] && touch /persist/.reset &&
+		echo "Persistent changes will be wiped at the next boot. Reboot now."
+}
+
+status() {
+	df -h /persist
+	du -sh /persist/* 2>/dev/null
+}
