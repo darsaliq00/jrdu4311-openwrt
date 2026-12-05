@@ -76,7 +76,8 @@ make -j"$JOBS" tools/install toolchain/install
 
 say "board tools and files"
 CC=$(ls staging_dir/toolchain-mipsel_*/bin/mipsel-openwrt-linux-musl-gcc | head -n1)
-export STAGING_DIR="$BUILD/staging_dir"
+# The cross gcc wants STAGING_DIR; set it only for these calls, because an
+# exported STAGING_DIR breaks the main make (host/.prereq-build).
 rm -rf files
 mkdir -p files/usr/sbin files/etc/init.d files/etc/uci-defaults
 cp -a "$HERE/files/." files/
@@ -88,12 +89,12 @@ cp "$PORT/mcu/jrdu-mcu.init" files/etc/init.d/jrdu-mcu
 chmod 755 files/etc/init.d/* files/etc/uci-defaults/*
 for t in snand.c rtlsmi.c mcu/jrdu-mcu.c; do
 	n=$(basename "$t" .c)
-	"$CC" -Os -Wall -s -o "files/usr/sbin/$n" "$PORT/$t"
+	STAGING_DIR="$BUILD/staging_dir" "$CC" -Os -Wall -s -o "files/usr/sbin/$n" "$PORT/$t"
 done
 # Userspace fallback switch init: links the Realtek RTL8367C SDK that OpenWrt
 # carries in the mediatek target (minus its own SMI, I2C and HAL glue).
 SDK=target/linux/mediatek/files/drivers/net/phy/rtk/rtl8367c
-"$CC" -Os -w -s -static -I"$SDK/include" -o files/usr/sbin/rtl8370init \
+STAGING_DIR="$BUILD/staging_dir" "$CC" -Os -w -s -static -I"$SDK/include" -o files/usr/sbin/rtl8370init \
 	"$PORT/rtl8370init.c" $(ls "$SDK"/*.c | grep -vE '/(smi|i2c|rtl8367c_asicdrv_i2c|rtk_hal)\.c$')
 
 say "make -j$JOBS"
