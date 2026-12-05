@@ -98,7 +98,9 @@ STAGING_DIR="$BUILD/staging_dir" "$CC" -Os -w -s -static -I"$SDK/include" -o fil
 	"$PORT/rtl8370init.c" $(ls "$SDK"/*.c | grep -vE '/(smi|i2c|rtl8367c_asicdrv_i2c|rtk_hal)\.c$')
 
 say "make -j$JOBS"
-make -j"$JOBS"
+# Optional (=m) packages such as glib2 sometimes fail; they are not in the
+# image, so do not let them stop the build.
+make -j"$JOBS" IGNORE_ERRORS=m
 
 say "bank image"
 KERNEL=bin/targets/rtl819x/rtl8197f/openwrt-rtl819x-rtl8197f-comtrend_jrdu4311-initramfs-kernel.bin
