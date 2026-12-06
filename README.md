@@ -158,6 +158,7 @@ both files.
   the OpenWrt 6.18 rtl819x target (RTL8197F Ethernet, switch and image code)
   this port builds on.
 - The RTL8367C switch SDK that OpenWrt carries in its mediatek target.
+- [Mayur](https://github.com/Mayur-U), for providing the build server.
 
 This port was built with help from Claude (Anthropic's AI assistant), which
 assisted with reverse engineering, driver code and documentation. All of it
