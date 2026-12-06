@@ -1,0 +1,15 @@
+{
+	"luci-app-jrdu-switch": {
+		"description": "JRDU4311 switch features (RTL8370MB)",
+		"read": {
+			"file": {
+				"/sbin/swconfig dev switch0 port * get link": [ "exec" ],
+				"/sbin/swconfig dev switch0 port * get loop": [ "exec" ]
+			},
+			"uci": [ "network" ]
+		},
+		"write": {
+			"uci": [ "network" ]
+		}
+	}
+}

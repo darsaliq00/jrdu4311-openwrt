@@ -1,0 +1,13 @@
+{
+	"admin/network/jrdu-switch": {
+		"title": "Switch features",
+		"order": 21,
+		"action": {
+			"type": "view",
+			"path": "network/jrdu-switch"
+		},
+		"depends": {
+			"acl": [ "luci-app-jrdu-switch" ]
+		}
+	}
+}

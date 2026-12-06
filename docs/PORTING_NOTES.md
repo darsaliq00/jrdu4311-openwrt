@@ -371,3 +371,23 @@ boot bank 2 directly, so a new image needs no scp, snand commands or serial.
 - 60-minute soak with load (alternating 30 s upload / 30 s HTTP download, 30 s gaps; ping and LuCI fetch every 10 s; serial check every 5 min):
   - ping 345/345, LuCI HTTP 345/345, no transfer errors; about 26 GB received and 6 GB sent by the box.
   - No reboot (uptime 1:08 at the end), memory use flat, no errors in dmesg.
+
+## Watchdog as a module, hrtimer kick (2026-12-06)
+
+- `kmod-rtl819x-wdt` (rtl819x-wdt/) kicks WDTCNR from a hard-irq hrtimer every 400 ms while the last user-space ping is younger than `timeout`. It is built as a module and is not loaded at boot.
+- Test 1, insmod with nowayout=0: /dev/watchdog opened, pinged every 5 s for 15 s (the hardware period is 1174 ms), WDTCNR read 0x00240000 (running), no reset. Magic close set it back to 0xA5240000. rmmod was clean.
+- Test 2, insmod timeout=10: opened, pinged twice, closed without the magic 'V'. The core printed "watchdog did not stop!", the module printed "no ping for 10 s, the board will reset" 10.4 s after the last ping, and the board reset 0.8 s later. The bootloader printed "Reboot Result from Watchdog Timeout!", booted bank 2 normally (bootcnt 9) and OpenWrt came back without the module (WDTCNR 0xA5000000).
+- Then built into the image with AutoLoad priority 10 in modules-boot.d. On boot it loads at 2.6 s and procd logs "- watchdog -" at 20 s; `ubus call system watchdog` shows running, timeout 30, frequency 5, and WDTCNR reads 0x00240000. No reset over 20 minutes of normal use.
+- Hang test: `kill -STOP 1` does nothing (the kernel ignores SIGSTOP to init), and procd caps the ping interval at timeout/2, so neither simulates a hang. A static SCHED_FIFO 99 busy loop (raw syscall; musl's sched_setscheduler() is a stub) with sched_rt_runtime_us = -1 still left procd 5 % through the 6.18 fair server. With /sys/kernel/debug/sched/fair_server/cpu0/runtime = 0 user space starved completely: 30 s later the module printed "no ping for 30 s", the board reset ("Reboot Result from Watchdog Timeout!"), and it came back with the watchdog running again.
+
+## sysupgrade from v0.1.0 fails: do_stage2 not executable (2026-12-06)
+
+- `sysupgrade -v` on v0.1.0 got to "Switching to ramdisk..." and then the board rebooted into the old image without writing anything. The serial console showed `ash: line 0: /lib/upgrade/do_stage2` just before the reboot; /persist/.upgrade.log had no "Upgrade:" line.
+- Cause: openwrt-ts7022 carries its own `package/base-files/files/lib/upgrade/do_stage2` with git mode 100644, and build.sh copies it over OpenWrt's (100755). stage2 runs `ash -c /lib/upgrade/do_stage2`, which needs the execute bit. The older image u came from a tree where the file was still executable, so the v0.1.0 install itself worked.
+- Fix: build.sh now runs `chmod 755` on it after applying the overlay. On a running v0.1.0 box, `chmod 755 /lib/upgrade/do_stage2` (stored on the /lib overlay) before upgrading.
+- With that, the upgrade wrote and verified bank 2 (md5 0cf04f865722ad8fcd42184da293fcae, 5,060,802 bytes) in 8 s. bootcnt had reached 10 (the watchdog test added a boot), so the bootloader printed "checksum error switch to backup bank1", copied bank 2 to bank 1 ("Copy bank2 to bank1 successfully!", about 100 s) and booted with bootcnt 1. Both banks now read back the same md5 with snand.
+- Reading the banks through /dev/mtd0 with dd gives a different md5 than snand for the same range; use `snand read` to verify banks.
+
+## Image with the watchdog at boot (2026-12-06)
+
+- Bank image 5,062,914 bytes, sha256 9ff72700efb1c750bbd470a6129c5abfb36239fd36630086d5522fc9383850e7, md5 d81e49598824330314e9e8b1c66f11cc. Upgraded from the previous image with sysupgrade (settings kept); the new /etc/jrdu4311-build stamp made jrdu-persist clear the old package overlays as intended.

@@ -1,0 +1,18 @@
+#!/bin/sh
+# JRDU4311: one named switch_port section per front port (lan1 ... lan8,
+# swconfig ports 0-7), so LuCI's Network > Switch features page has a place
+# for the per-port options (disable, igr_rate, egr_rate). Existing sections
+# are kept.
+[ "$(cat /tmp/sysinfo/board_name 2>/dev/null)" = "comtrend,jrdu4311" ] || exit 0
+
+for n in 0 1 2 3 4 5 6 7; do
+	s=port_lan$((n + 1))
+	[ "$(uci -q get network.$s)" = "switch_port" ] && continue
+	uci -q batch <<EOT
+set network.$s=switch_port
+set network.$s.device='switch0'
+set network.$s.port='$n'
+EOT
+done
+uci commit network
+exit 0

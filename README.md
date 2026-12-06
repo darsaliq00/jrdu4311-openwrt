@@ -27,12 +27,17 @@ recovery, and the install overwrites the stock kernel (see "Risks").
   Realtek RTL8367C SDK): VLANs, port mirroring, IGMP/MLD snooping, loop
   detection (RLDP), per-port disable, ingress/egress rate limits, link
   aggregation, link state and MIB counters. LuCI's Network > Switch page works.
+- LuCI Network > Switch features page for the extras LuCI does not show:
+  IGMP/MLD snooping, loop detection, link aggregation, and per-port off switch
+  and ingress/egress rate limits.
 - All eight front ports pass data (front port N = switch port N-1).
 - Settings and `apk` packages persist on a UBIFS partition (`/etc/init.d/jrdu-persist`).
 - Firmware upgrade from LuCI (System > Backup / Flash Firmware) or `sysupgrade`.
   It writes bank 2 only, reads it back and checks the md5.
 - LuCI Status > Power / PoE page: which port powers the box, PoE input voltages,
   MCU firmware and reset flags (`jrdu-mcu status` on the shell).
+- Hardware watchdog (`kmod-rtl819x-wdt`): loaded at boot and pinged by procd
+  (30 s timeout). A user-space hang resets the box.
 - 60-minute soak under load: no lost pings or HTTP requests, no errors.
 
 ## Known limits
@@ -42,7 +47,6 @@ recovery, and the install overwrites the stock kernel (see "Risks").
   driver has no TX checksum offload or scatter-gather yet).
 - PoE out on port 8 is always on. There is no software switch or power
   reading for it; the MCU's eFuse commands act on the box's own power input.
-- No hardware watchdog (a built-in one boot-looped the box during testing).
 - Port LEDs and the green status LED are not driven yet.
 - After a stock unit's boot-stop flag is set, every power-on pauses at the
   bootloader for a while before it continues.
@@ -117,6 +121,11 @@ release: `openwrt-...-comtrend_jrdu4311-initramfs-kernel.bin` (raw kernel) and
 Later upgrades: LuCI System > Backup / Flash Firmware with a new
 `jrdu4311-bank.img`, or `sysupgrade` on the shell.
 
+**Upgrading from v0.1.0:** that release ships `/lib/upgrade/do_stage2`
+without the execute bit, so its upgrade stops before writing anything (the box
+just reboots into the old image). Run `chmod 755 /lib/upgrade/do_stage2`
+first, then upgrade as usual. Later images are fixed.
+
 ## Recovery
 
 If the box does not come up (boot loop, bad image), the bootloader still
@@ -143,12 +152,13 @@ both files.
 | `snand.c` | Raw SPI-NAND tool used for flashing and `sysupgrade` |
 | `mcu/` | `jrdu-mcu`, the power/PoE MCU tool, and its init script |
 | `luci-jrdu-mcu/` | LuCI Power / PoE page |
+| `luci-jrdu-switch/` | LuCI Switch features page |
 | `upgrade/` | sysupgrade support (`jrdu4311.sh`) |
 | `jrdu-persist` | Persistent settings and packages on UBIFS |
 | `rtl8370init.c`, `rtlsmi.c` | Userspace switch init (fallback) and SMI register tool |
 | `mkcvimg.py` | Wraps the kernel as a `cr6c` bank image |
 | `tools/` | Serial console and bootloader helpers used during bring-up (`console.py`, `uart_*.py`, `tftp_put.py`, `bl.py`, `flashboot.py`) |
-| `rtl819x-wdt/` | Watchdog driver, not in use (see its header) |
+| `rtl819x-wdt/` | `kmod-rtl819x-wdt`, the hardware watchdog module |
 | `docs/PORTING_NOTES.md` | Full bring-up log: registers, protocols, test results |
 | `docs/switch-dumps/` | RTL8370B register dumps from the bring-up |
 

@@ -40,7 +40,7 @@ git checkout -q "$OPENWRT_COMMIT"
 
 # Re-apply everything when this repository or the pins change. build_dir,
 # staging_dir and dl are git-ignored, so git clean keeps the build cache.
-STAMP=$( (cd "$PORT" && find build/jrdu4311-target.patch build/files rtl8370b \
+STAMP=$( (cd "$PORT" && find build/jrdu4311-target.patch build/files rtl8370b rtl819x-wdt \
 	-type f -print0 | sort -z | xargs -0 sha256sum; echo "$TS7022_COMMIT") \
 	| sha256sum | cut -d' ' -f1)
 
@@ -50,9 +50,14 @@ if [ "$(cat .jrdu4311-applied 2>/dev/null)" != "$OPENWRT_COMMIT:$STAMP" ]; then
 	git clean -fdq
 	cp -a "$REF/openwrt/." .
 	git apply "$REF/openwrt-upstream.patch"
+	# openwrt-ts7022 ships do_stage2 without the exec bit; stage2 runs it
+	# directly, so without this sysupgrade stops before writing anything.
+	chmod 755 package/base-files/files/lib/upgrade/do_stage2
 	patch -p1 -s --no-backup-if-mismatch < "$HERE/jrdu4311-target.patch"
 	mkdir -p package/kernel/rtl8370b
 	cp -a "$PORT/rtl8370b/." package/kernel/rtl8370b/
+	mkdir -p package/kernel/rtl819x-wdt
+	cp -a "$PORT/rtl819x-wdt/." package/kernel/rtl819x-wdt/
 	echo "$OPENWRT_COMMIT:$STAMP" > .jrdu4311-applied
 fi
 
@@ -82,11 +87,17 @@ rm -rf files
 mkdir -p files/usr/sbin files/etc/init.d files/etc/uci-defaults
 cp -a "$HERE/files/." files/
 cp -a "$PORT/luci-jrdu-mcu/." files/
+cp -a "$PORT/luci-jrdu-switch/." files/
 cp "$PORT/files/etc/init.d/rtl8370init" files/etc/init.d/
-cp "$PORT/files/etc/uci-defaults/98-jrdu4311-switch" files/etc/uci-defaults/
+cp "$PORT/files/etc/uci-defaults/97-jrdu4311-switch-ports" \
+	"$PORT/files/etc/uci-defaults/98-jrdu4311-switch" files/etc/uci-defaults/
 cp "$PORT/jrdu-persist" files/etc/init.d/jrdu-persist
 cp "$PORT/mcu/jrdu-mcu.init" files/etc/init.d/jrdu-mcu
 chmod 755 files/etc/init.d/* files/etc/uci-defaults/*
+# Per-build stamp: jrdu-persist uses it to notice a new image and clear the
+# package overlays left over from the old one.
+printf '%s %s\n' "$(date -u +%Y%m%d%H%M%S)" \
+	"$(git -C "$PORT" rev-parse --short HEAD 2>/dev/null || echo unknown)" > files/etc/jrdu4311-build
 for t in snand.c rtlsmi.c mcu/jrdu-mcu.c; do
 	n=$(basename "$t" .c)
 	STAGING_DIR="$BUILD/staging_dir" "$CC" -Os -Wall -s -o "files/usr/sbin/$n" "$PORT/$t"

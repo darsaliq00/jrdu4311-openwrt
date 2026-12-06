@@ -25,7 +25,9 @@ log() { echo "persist: $*" > /dev/kmsg; }
 
 image_id() {
 	# Changes with every image build.
-	cat /proc/version /etc/openwrt_version 2>/dev/null | md5sum | cut -c1-32
+	# /proc/version and openwrt_version repeat between builds of the same
+	# OpenWrt commit (SOURCE_DATE_EPOCH), so build.sh adds a per-build stamp.
+	cat /proc/version /etc/openwrt_version /etc/jrdu4311-build 2>/dev/null | md5sum | cut -c1-32
 }
 
 start() {
