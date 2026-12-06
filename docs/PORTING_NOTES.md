@@ -391,3 +391,10 @@ boot bank 2 directly, so a new image needs no scp, snand commands or serial.
 ## Image with the watchdog at boot (2026-12-06)
 
 - Bank image 5,062,914 bytes, sha256 9ff72700efb1c750bbd470a6129c5abfb36239fd36630086d5522fc9383850e7, md5 d81e49598824330314e9e8b1c66f11cc. Upgraded from the previous image with sysupgrade (settings kept); the new /etc/jrdu4311-build stamp made jrdu-persist clear the old package overlays as intended.
+
+## LuCI backup downloads an empty file (2026-12-06)
+
+- System > Backup / Flash Firmware > "Generate archive" saved a 0-byte file. cgi-backup runs `sysupgrade --create-backup -`, and sysupgrade's do_save_conffiles refuses when the root is tmpfs ("Cannot save config while running from ramdisk.") but still exits 0, so LuCI streams nothing.
+- On this board the root is always an initramfs, while settings live on /persist behind an overlay on /etc, so a backup of /etc is correct. build.sh now patches the check in package/base-files/files/sbin/sysupgrade to skip it when /persist/.work-etc exists.
+- Tested live on v0.2.0: `sysupgrade -b` and `sysupgrade --create-backup -` give a 7.7 KB archive with the uci configs, dropbear keys, passwd/shadow and uhttpd certificate; `sysupgrade -r` restores it with unchanged checksums.
+- Second cause, found with a download manager: two backups at once. sysupgrade keeps its file list in the fixed path /tmp/sysupgrade.conffiles, so a second run (the download manager re-sending LuCI's request) truncates the first run's list. tar then stops after the first file and the archive is 171 bytes: one entry followed by "Failed to create the configuration backup.". Reproduced with two parallel POSTs to cgi-backup (7683 and 171 bytes). build.sh now gives each run its own list (/tmp/sysupgrade.conffiles.$$); three parallel requests then all returned 7683 bytes.

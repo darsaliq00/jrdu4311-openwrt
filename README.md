@@ -75,6 +75,39 @@ root shell on the stock firmware, a PC with a TFTP client on the same LAN, and b
 release: `openwrt-...-comtrend_jrdu4311-initramfs-kernel.bin` (raw kernel) and
 `jrdu4311-bank.img` (bank image).
 
+### Getting a root shell on a stock (locked) unit
+
+The steps below start from a root shell on the stock firmware. The simplest way
+on a locked unit is over the same UART you use for the rest of the install:
+
+1. Wire the 3.3 V adapter to the UART header (TX, RX, GND; 38400 8N1) and open a
+   serial terminal. The header pinout and location are in the bring-up photos.
+2. Power the unit and watch it boot stock Linux (kernel 3.10, `console=ttyS0`).
+3. When the boot settles, press Enter. If the console drops straight to a shell
+   prompt, you already have root. If it shows a `login:` prompt, log in as
+   `root`.
+4. If it asks for a password, the stock console root password is the same
+   hardcoded value on every unit of this model:
+
+   ```
+   root
+   YG*vd2!C2DL=LYXn3ni@
+   ```
+
+   It comes from the flash configuration (MIB variable
+   `SUPER_ADMIN_USER_PASSWORD`, stored as the Base64 string
+   `WUcqdmQyIUMyREw9TFlYbjNuaUA=`), which `/bin/sysconf` decodes and applies to
+   the `root` account at boot. The same credentials work for the stock Dropbear
+   SSH and Telnet servers once they are enabled.
+
+The bootloader's own ESC break (needed in step 2 below) stays locked until you
+set the boot-stop flag from this root shell, so this login is the way in; the
+UART cannot interrupt a stock unit before Linux comes up. If you cannot get a
+serial login, the stock web UI / SSH can also enable a root shell over the
+network without opening the case, after which you continue from step 1.
+
+### Install
+
 1. **On stock Linux:** back up every `/dev/mtdN` to your PC. Then make the
    bootloader stop at power-on:
 

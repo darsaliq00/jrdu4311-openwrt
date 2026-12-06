@@ -40,7 +40,7 @@ git checkout -q "$OPENWRT_COMMIT"
 
 # Re-apply everything when this repository or the pins change. build_dir,
 # staging_dir and dl are git-ignored, so git clean keeps the build cache.
-STAMP=$( (cd "$PORT" && find build/jrdu4311-target.patch build/files rtl8370b rtl819x-wdt \
+STAMP=$( (cd "$PORT" && find build/build.sh build/jrdu4311-target.patch build/files rtl8370b rtl819x-wdt \
 	-type f -print0 | sort -z | xargs -0 sha256sum; echo "$TS7022_COMMIT") \
 	| sha256sum | cut -d' ' -f1)
 
@@ -53,6 +53,23 @@ if [ "$(cat .jrdu4311-applied 2>/dev/null)" != "$OPENWRT_COMMIT:$STAMP" ]; then
 	# openwrt-ts7022 ships do_stage2 without the exec bit; stage2 runs it
 	# directly, so without this sysupgrade stops before writing anything.
 	chmod 755 package/base-files/files/lib/upgrade/do_stage2
+	# The root is an initramfs (tmpfs), so sysupgrade refuses to save a
+	# config backup and LuCI's "Generate archive" downloads an empty file.
+	# Settings live on /persist behind an overlay on /etc, so allow backups
+	# there.
+	sed -i 's|^\t\[ "$(rootfs_type)" = "tmpfs" \] && {|\t[ "$(rootfs_type)" = "tmpfs" ] \&\& [ ! -d /persist/.work-etc ] \&\& {|' \
+		package/base-files/files/sbin/sysupgrade
+	# Every sysupgrade run uses the same /tmp/sysupgrade.conffiles, so two
+	# backups at once (a download manager re-sending LuCI's request) truncate
+	# each other's file list and one archive comes out at 171 bytes. Give
+	# each run its own list.
+	sed -i 's|^export CONFFILES=/tmp/sysupgrade.conffiles$|export CONFFILES=/tmp/sysupgrade.conffiles.$$|' \
+		package/base-files/files/sbin/sysupgrade
+	grep -q '/persist/.work-etc' package/base-files/files/sbin/sysupgrade &&
+	grep -q 'sysupgrade.conffiles.\$\$' package/base-files/files/sbin/sysupgrade || {
+		echo "build.sh: could not patch sbin/sysupgrade (backup fixes)" >&2
+		exit 1
+	}
 	patch -p1 -s --no-backup-if-mismatch < "$HERE/jrdu4311-target.patch"
 	mkdir -p package/kernel/rtl8370b
 	cp -a "$PORT/rtl8370b/." package/kernel/rtl8370b/
