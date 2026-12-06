@@ -55,14 +55,22 @@ jobs:
           name: jrdu4311-images
           path: out/
 
+      # A release made by hand (with images tested on hardware) is left alone;
+      # otherwise the tag gets a pre-release with this build's images.
       - name: Release
         if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
-        with:
-          files: out/*
-          body: |
-            OpenWrt for the Comtrend / Jio JRDU4311. Experimental: read the
-            README (Risks, Install, Recovery) before flashing.
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            echo "Release $GITHUB_REF_NAME already exists; not touching it."
+            exit 0
+          fi
+          cat > notes.md <<'EOF'
+          OpenWrt for the Comtrend / Jio JRDU4311. Experimental: read the
+          README (Risks, Install, Recovery) before flashing.
 
-            - `*-initramfs-kernel.bin`: raw kernel, RAM boot over the bootloader's TFTP only.
-            - `jrdu4311-bank.img`: bank image for sysupgrade / LuCI. Never send it to the bootloader.
+          - `*-initramfs-kernel.bin`: raw kernel, RAM boot over the bootloader's TFTP only.
+          - `jrdu4311-bank.img`: bank image for sysupgrade / LuCI. Never send it to the bootloader.
+          EOF
+          gh release create "$GITHUB_REF_NAME" out/* --prerelease --title "$GITHUB_REF_NAME" --notes-file notes.md
