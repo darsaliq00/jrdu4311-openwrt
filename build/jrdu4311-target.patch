@@ -502,7 +502,142 @@
 
 --- base/target/linux/rtl819x/files-6.18/drivers/net/ethernet/rtl819x_eth.c
 +++ new/target/linux/rtl819x/files-6.18/drivers/net/ethernet/rtl819x_eth.c
-@@ -1157,6 +1157,30 @@
+@@ -28,6 +28,9 @@
+ #include <linux/of_net.h>
+ #include <linux/phylink.h>
+ #include <linux/platform_device.h>
++#include <linux/rtnetlink.h>
++#include <linux/tcp.h>
++#include <linux/udp.h>
+ #include <net/ip.h>
+ 
+ #include "rtl819x_eth.h"
+@@ -49,6 +52,8 @@
+ static int rtl819x_poll(struct napi_struct *napi, int budget);
+ static void rtl819x_tx_reclaim(struct rtl819x_eth *eth, unsigned int r,
+ 			       int budget);
++static int rtl819x_tx_offload;
++static void rtl819x_tx_offload_hw(struct rtl819x_eth *eth, int mask);
+ 
+ /* группы внутреннего свитча: 9 = LAN (eth0.9), 8 = WAN (eth0.8) */
+ #define RTL_NASH_VID		9
+@@ -67,10 +72,22 @@
+  * @head:	индекс, с которым работает драйвер
+  * @tail:	индекс, до которого дошло железо
+  */
++/*
++ * JRDU4311: what one transmit descriptor maps, so that a frame spread over
++ * several descriptors (scatter-gather) can be unmapped piece by piece.
++ * len == 0 means nothing is mapped there.
++ */
++struct rtl819x_tx_map {
++	dma_addr_t	addr;
++	u32		len;
++	bool		page;
++};
++
+ struct rtl819x_ring {
+ 	void		*desc;
+ 	dma_addr_t	dma;
+ 	struct sk_buff	**skb;
++	struct rtl819x_tx_map *map;	/* transmit rings only */
+ 	unsigned int	size;
+ 	unsigned int	head;
+ 	unsigned int	tail;
+@@ -237,6 +254,8 @@
+ 		kfree(ring->skb);
+ 		ring->skb = NULL;
+ 	}
++	kfree(ring->map);
++	ring->map = NULL;
+ 
+ 	if (ring->desc) {
+ 		dma_free_coherent(&eth->pdev->dev,
+@@ -360,6 +379,13 @@
+ 		if (ret)
+ 			goto err;
+ 
++		eth->tx[i].map = kcalloc(eth->tx[i].size,
++					 sizeof(*eth->tx[i].map), GFP_KERNEL);
++		if (!eth->tx[i].map) {
++			ret = -ENOMEM;
++			goto err;
++		}
++
+ 		/* все дескрипторы передачи изначально свободны */
+ 		desc = (struct rtl819x_tx_desc *)eth->tx[i].desc;
+ 		for (j = 0; j < eth->tx[i].size; j++) {
+@@ -722,6 +748,15 @@
+ 	return done;
+ }
+ 
++/* free transmit descriptors; one stays empty so head never catches tail */
++static unsigned int rtl819x_tx_free(const struct rtl819x_ring *ring)
++{
++	return (ring->tail + ring->size - ring->head - 1) % ring->size;
++}
++
++/* a frame takes its linear part plus one descriptor per page fragment */
++#define RTL819X_TX_WAKE		(MAX_SKB_FRAGS + 1)
++
+ static int rtl819x_poll(struct napi_struct *napi, int budget)
+ {
+ 	struct rtl819x_eth *eth = container_of(napi, struct rtl819x_eth, napi);
+@@ -736,9 +771,11 @@
+ 	 */
+ 	spin_lock_bh(&eth->lock);
+ 	rtl819x_tx_reclaim(eth, 0, budget);
+-	spin_unlock_bh(&eth->lock);
+-	if (netif_queue_stopped(dev))
++	/* wake only when a frame of any shape fits again (scatter-gather) */
++	if (netif_queue_stopped(dev) &&
++	    rtl819x_tx_free(&eth->tx[0]) >= RTL819X_TX_WAKE)
+ 		netif_wake_queue(dev);
++	spin_unlock_bh(&eth->lock);
+ 
+ 	for (r = 0; r < eth->soc->rx_rings && done < budget; r++)
+ 		done += rtl819x_rx_ring_poll(eth, r, budget - done);
+@@ -790,18 +827,31 @@
+ 		return;
+ 
+ 	while (ring->tail != hw) {
++		struct rtl819x_tx_map *m = &ring->map[ring->tail];
++
++		/*
++		 * JRDU4311: each descriptor maps its own piece of the frame
++		 * (the linear part or one page fragment); the skb itself hangs
++		 * on the frame's last descriptor.
++		 */
++		if (m->len) {
++			if (m->page)
++				dma_unmap_page(&eth->pdev->dev, m->addr, m->len,
++					       DMA_TO_DEVICE);
++			else
++				dma_unmap_single(&eth->pdev->dev, m->addr,
++						 m->len, DMA_TO_DEVICE);
++			m->len = 0;
++		}
++
+ 		if (ring->skb[ring->tail]) {
+-			struct rtl819x_tx_desc *desc =
+-				(struct rtl819x_tx_desc *)ring->desc + ring->tail;
+-			dma_unmap_single(&eth->pdev->dev,
+-					 le32_to_cpu(desc->addr),
+-					 ring->skb[ring->tail]->len,
+-					 DMA_TO_DEVICE);
++			struct sk_buff *skb = ring->skb[ring->tail];
+ 
+ 			/* отправленным считаем то, что железо прошло,
+ 			 * а не то, что мы положили в кольцо */
+-			eth->dev->stats.tx_packets++;
+-			eth->dev->stats.tx_bytes += ring->skb[ring->tail]->len;
++			eth->dev->stats.tx_packets +=
++				skb_is_gso(skb) ? skb_shinfo(skb)->gso_segs : 1;
++			eth->dev->stats.tx_bytes += skb->len;
+ 
+ 			napi_consume_skb(ring->skb[ring->tail], budget);
+ 			ring->skb[ring->tail] = NULL;
+@@ -1157,6 +1207,30 @@
  	return 0;
  }
  
@@ -533,7 +668,7 @@
  
  /*
   * Строка таблицы L2 (MAC -> порты) внутреннего свитча. Формат и хеш строки —
-@@ -1353,6 +1377,8 @@
+@@ -1353,6 +1427,8 @@
  
  static struct net_device *rtl819x_dev;	/* для MAC роутера в router_set */
  
@@ -542,7 +677,7 @@
  static void rtl819x_router_set(bool on)
  {
  	int ret;
-@@ -1390,6 +1416,8 @@
+@@ -1390,6 +1466,8 @@
  		ret = rtl819x_intsw_zapis_vlan(RTL_NASH_VID, RTL_LAN_PORTY,
  					       0x11E, 0);
  	}
@@ -551,7 +686,7 @@
  	pr_info("rtl819x: router mode %s (vlan %d) MACCR1=%08x P0GMIICR=%08x PVCR0=%08x\n",
  		on ? "ON" : "off", ret, rtl_sw_r(0xBB804058),
  		rtl_sw_r(0xBB80414C), rtl_sw_r(RTL_PVCR(0)));
-@@ -1609,6 +1637,30 @@
+@@ -1609,6 +1687,30 @@
  	.proc_write   = rtl819x_hs_zapis,
  };
  
@@ -582,7 +717,7 @@
  static void rtl819x_intsw_nastroit(void)
  {
  	unsigned int port;
-@@ -1758,6 +1810,7 @@
+@@ -1758,6 +1860,7 @@
  	 * в нём маска портов FFFF, у нас был ноль.
  	 */
  	rtl_sw_w(0xBB804008, 0x4000FFFF);
@@ -590,6 +725,531 @@
  
  	/*
  	 * Снимок всего блока регистров коммутатора - для сличения с тем, что
+@@ -1781,14 +1884,99 @@
+ 
+ }
+ 
++/*
++ * JRDU4311: transmit offload. Bit layout from the vendor tx_desc
++ * (rtl819x_swNic.h, _LITTLE_ENDIAN branch) and from what its RTL8197F
++ * transmit path puts there (fill_txd_tso, _New_swNic_send_tso_sg).
++ */
++#define RTL819X_TX_TYPE_SHIFT		29	/* opts1 [31:29]: what the frame is */
++#define RTL819X_TX_TYPE_TCP		5
++#define RTL819X_TX_TYPE_UDP		6
++#define RTL819X_TX_IPV4_1ST		BIT(16)	/* opts3: first IPv4 header */
++#define RTL819X_TX_IPV4			BIT(17)	/* opts3: IPv4 frame */
++#define RTL819X_TX_L4CS			BIT(19)	/* opts3: fill in TCP/UDP checksum */
++#define RTL819X_TX_L3CS			BIT(20)	/* opts3: fill in IPv4 header checksum */
++#define RTL819X_TX_LSO			BIT(31)	/* opts4: cut into MSS-sized segments */
++#define RTL819X_TX_MSS_MASK		GENMASK(29, 16)	/* opts5 */
++#define RTL819X_TX_IPV4_HLEN_SHIFT	4	/* opts5 [7:4], in 4-byte words */
++#define RTL819X_TX_TCP_HLEN_MASK	GENMASK(3, 0)	/* opts5, in 4-byte words */
++
++/*
++ * Fill in the descriptor bits that make the switch core compute the
++ * checksums (and, for a GSO frame, cut it into segments). The parser only
++ * understands untagged Ethernet II with IPv4 and TCP or UDP; for anything
++ * else this returns false and the caller computes the checksum itself.
++ */
++static bool rtl819x_tx_offload_bits(struct sk_buff *skb, u32 *o1, u32 *o3,
++				    u32 *o4, u32 *o5)
++{
++	const struct iphdr *iph;
++	unsigned int type, l4len;
++
++	if (skb->data[12] != 0x08 || skb->data[13] != 0x00 ||
++	    skb_network_offset(skb) != ETH_HLEN)
++		return false;
++	if (skb_headlen(skb) < ETH_HLEN + sizeof(struct iphdr))
++		return false;
++
++	iph = ip_hdr(skb);
++	if (iph->version != 4 || ip_is_fragment(iph))
++		return false;
++	if (skb_checksum_start_offset(skb) != skb_transport_offset(skb))
++		return false;
++
++	switch (iph->protocol) {
++	case IPPROTO_TCP:
++		if (skb->csum_offset != offsetof(struct tcphdr, check))
++			return false;
++		type = RTL819X_TX_TYPE_TCP;
++		l4len = sizeof(struct tcphdr);
++		break;
++	case IPPROTO_UDP:
++		if (skb->csum_offset != offsetof(struct udphdr, check))
++			return false;
++		type = RTL819X_TX_TYPE_UDP;
++		l4len = sizeof(struct udphdr);
++		break;
++	default:
++		return false;
++	}
++	if (skb_headlen(skb) < skb_transport_offset(skb) + l4len)
++		return false;
++
++	if (skb_is_gso(skb)) {
++		if (type != RTL819X_TX_TYPE_TCP ||
++		    !(skb_shinfo(skb)->gso_type & SKB_GSO_TCPV4) ||
++		    skb_headlen(skb) < skb_tcp_all_headers(skb))
++			return false;
++		*o4 |= RTL819X_TX_LSO;
++		*o5 |= FIELD_PREP(RTL819X_TX_MSS_MASK,
++				  skb_shinfo(skb)->gso_size);
++	}
++
++	/*
++	 * Header lengths, in 4-byte words. The vendor fills them in for every
++	 * offloaded frame, segmented or not, with 5 for the L4 header when it
++	 * is not TCP (find_L3L4_hdr_len).
++	 */
++	*o5 |= (iph->ihl << RTL819X_TX_IPV4_HLEN_SHIFT) |
++	       FIELD_PREP(RTL819X_TX_TCP_HLEN_MASK,
++			  type == RTL819X_TX_TYPE_TCP ? tcp_hdr(skb)->doff : 5);
++
++	*o1 |= type << RTL819X_TX_TYPE_SHIFT;
++	*o3 |= RTL819X_TX_IPV4_1ST | RTL819X_TX_IPV4 |
++	       RTL819X_TX_L3CS | RTL819X_TX_L4CS;
++	return true;
++}
++
+ static netdev_tx_t rtl819x_start_xmit(struct sk_buff *skb,
+ 				      struct net_device *dev)
+ {
+ 	struct rtl819x_eth *eth = netdev_priv(dev);
+ 	struct rtl819x_ring *ring = &eth->tx[0];
+ 	struct rtl819x_tx_desc *desc;
+-	unsigned int next, len, hwlen;
+-	dma_addr_t dma;
++	unsigned int len, hwlen, nfrags, first, idx, f;
++	u32 o1 = 0, o3 = 0, o4 = 0, o5 = 0;
+ 	unsigned long flags;
+ 	u16 vid;
+ 
+@@ -1797,11 +1985,12 @@
+ 	/*
+ 	 * Отправленное освобождает NAPI (rtl819x_poll). Здесь — только если
+ 	 * кольцо забито: вдруг железо уже прошло дальше, а NAPI ещё не успел.
++	 * JRDU4311: a frame takes one descriptor per piece (scatter-gather).
+ 	 */
+-	next = (ring->head + 1) % ring->size;
+-	if (next == ring->tail)
++	nfrags = skb_shinfo(skb)->nr_frags;
++	if (rtl819x_tx_free(ring) < nfrags + 1)
+ 		rtl819x_tx_reclaim(eth, 0, 0);
+-	if (next == ring->tail) {
++	if (rtl819x_tx_free(ring) < nfrags + 1) {
+ 		/* кольцо забито — просим стек придержать поток */
+ 		netif_stop_queue(dev);
+ 		spin_unlock_irqrestore(&eth->lock, flags);
+@@ -1816,24 +2005,34 @@
+ 	vid = rtl819x_tx_vid(skb);
+ 	if (skb_vlan_tag_present(skb) && !READ_ONCE(rtl819x_router)) {
+ 		skb = __vlan_hwaccel_push_inside(skb);
+-		if (!skb) {
+-			spin_unlock_irqrestore(&eth->lock, flags);
+-			dev->stats.tx_dropped++;
+-			return NETDEV_TX_OK;
+-		}
++		if (!skb)
++			goto drop_nofree;
+ 	}
+ 
+ 	/*
+ 	 * Короткие кадры дополняем нулями по-настоящему. Увеличить одну
+ 	 * лишь переменную длины мало: контроллер читает из буфера ровно
+ 	 * столько, сколько ему объявлено, и за концом skb подхватил бы
+-	 * чужую память.
++	 * чужую память. (A short frame with fragments is made linear here.)
+ 	 */
+-	if (skb_padto(skb, ETH_ZLEN)) {
+-		/* skb_padto освободил skb сам */
+-		spin_unlock_irqrestore(&eth->lock, flags);
+-		dev->stats.tx_dropped++;
+-		return NETDEV_TX_OK;
++	if (skb_padto(skb, ETH_ZLEN))
++		goto drop_nofree;	/* skb_padto освободил skb сам */
++	nfrags = skb_shinfo(skb)->nr_frags;
++
++	/*
++	 * JRDU4311: checksum (and TSO) offload. The stack only hands over
++	 * such frames when tx_offload allows it (rtl819x_fix_features); what
++	 * the switch core cannot parse gets its checksum computed here.
++	 */
++	if (skb->ip_summed == CHECKSUM_PARTIAL &&
++	    !rtl819x_tx_offload_bits(skb, &o1, &o3, &o4, &o5)) {
++		if (skb_is_gso(skb)) {
++			net_warn_ratelimited("%s: dropping GSO frame the switch core cannot segment\n",
++					     dev->name);
++			goto drop;
++		}
++		if (skb_checksum_help(skb))
++			goto drop;
+ 	}
+ 
+ 	len = max_t(unsigned int, skb->len, ETH_ZLEN);
+@@ -1844,119 +2043,143 @@
+ 	 */
+ 	hwlen = len + ETH_FCS_LEN;
+ 
+-	dma = dma_map_single(&eth->pdev->dev, skb->data, len, DMA_TO_DEVICE);
+-	if (dma_mapping_error(&eth->pdev->dev, dma)) {
+-		spin_unlock_irqrestore(&eth->lock, flags);
+-		dev_kfree_skb_any(skb);
+-		dev->stats.tx_dropped++;
+-		return NETDEV_TX_OK;
+-	}
+-
+-	desc = (struct rtl819x_tx_desc *)ring->desc + ring->head;
+-
+-	/* дескриптор мог остаться заполненным с прошлой отправки */
+-	memset(desc, 0, sizeof(*desc));
+-
+-	desc->addr = cpu_to_le32(dma);
+-
+ 	/*
+-	 * Длина кадра у передающего дескриптора лежит в поле mlen, то есть
+-	 * начиная с бита 15. В младших битах opts2 у передачи находятся
+-	 * vlantag и номера очередей — записанная туда длина превращает
+-	 * кадр в мусор с нулевым размером, и свитч молча его выбрасывает.
++	 * Поля, общие для всех дескрипторов кадра (the vendor repeats them in
++	 * every piece of a scatter-gather frame): the whole frame length in
++	 * opts1, group in opts3, destination ports in opts4, source in opts5.
+ 	 */
+-	desc->opts2 = cpu_to_le32((hwlen << RTL819X_TX_MLEN_SHIFT) &
+-				  RTL819X_TX_MLEN_MASK);
++	o1 |= (hwlen << RTL819X_TX_PHLEN_SHIFT) & RTL819X_TX_PHLEN_MASK;
++
+ 	/*
+ 	 * Номер группы, в которую коммутатор должен положить кадр.
+ 	 * Вендор задаёт его всегда (tx_dvlanid, rtl819x_swNic.c:781);
+ 	 * без него кадр не принадлежит ни одной группе и пропадает.
+-	 */
+-	/*
+ 	 * В режиме роутера — настоящая группа кадра (8 = WAN, 9 = LAN): по ней
+ 	 * свитч снимает метку на выходе (группы без метки, как у стока).
+ 	 */
+-	desc->opts3 = cpu_to_le32((READ_ONCE(rtl819x_router) && vid ? vid :
+-				   RTL_NASH_VID) & 0xFFF);
+-
+-	/*
+-	 * Порт назначения указываем явно. Полагаться на hwlkup нельзя:
+-	 * он велит свитчу найти порт по таблице MAC-адресов, а таблица
+-	 * пуста — заполнять её некому, пока свитч не настроен. Маска всех
+-	 * физических портов заставляет разослать кадр наружу, как поступает
+-	 * мост с неизвестным адресом.
+-	 */
+-	/*
+-	 * Аппаратный поиск по таблице MAC (hwlkup) СНЯТ 30.08.
+-	 *
+-	 * С ним групповой обмен ходил в обе стороны — соседи по IPv6
+-	 * доходили до состояния REACHABLE, — а широковещательный не
+-	 * ходил вовсе: клиент за все опыты не принял ни одного
+-	 * широковещательного кадра, и ARP не работал ни в одну
+-	 * сторону, хотя клиент честно спрашивал свободный адрес.
+-	 *
+-	 * Похоже, для адреса ff:ff:ff:ff:ff:ff поиск ничего не
+-	 * находит, а в FFCR загрузчика выставлен бит EnUnkMC2CPU:
+-	 * неизвестные ГРУППОВЫЕ адреса отдавать процессору. Широко-
+-	 * вещательный адрес формально групповой, так что кадр вместо
+-	 * рассылки уходил обратно в процессор.
+-	 *
+-	 * Без hwlkup решать свитчу нечего: он обязан отправить кадр
+-	 * ровно в те порты, которые перечислены ниже.
+-	 */
++	o3 |= (READ_ONCE(rtl819x_router) && vid ? vid : RTL_NASH_VID) & 0xFFF;
+ 
+ 	/*
+-	 * Порты назначения: 0..4 внутреннего коммутатора, маска 0x1F.
+-	 * Нулевой обязателен — через него идёт RGMII на внешний свитч
+-	 * RTL8367D, а гнёзда сидят на нём. Порты 1..4 никуда не
+-	 * разведены, но вреда от них нет.
+-	 *
+-	 * Теперь это ЕДИНСТВЕННОЕ указание коммутатору, куда слать:
+-	 * аппаратный поиск снят, запасного пути больше нет.
+-	 */
+-	/*
++	 * Порты назначения указываем явно, аппаратный поиск по таблице MAC
++	 * (hwlkup) снят 30.08: с ним не ходил широковещательный обмен.
+ 	 * v6.5: при CPU-теге это маска гнёзд RTL8367, а не внутренних
+-	 * портов - см. rtl819x_tx_gnezda(). Было 0x1F: в том числе в WAN.
++	 * портов - см. rtl819x_tx_gnezda().
+ 	 */
+-	desc->opts4 = cpu_to_le32((rtl819x_tx_gnezda(skb) <<
+-				   RTL819X_TX_DP_SHIFT) & RTL819X_TX_DP_MASK);
++	o4 |= (rtl819x_tx_gnezda(skb) << RTL819X_TX_DP_SHIFT) &
++	      RTL819X_TX_DP_MASK;
+ 
+ 	/* свитчу нужно знать, откуда кадр пришёл — из CPU-порта */
+-	desc->opts5 = cpu_to_le32(RTL819X_TX_EXTSPA_CPU <<
+-				  RTL819X_TX_EXTSPA_SHIFT);
++	o5 |= RTL819X_TX_EXTSPA_CPU << RTL819X_TX_EXTSPA_SHIFT;
+ 
+-	ring->skb[ring->head] = skb;
++	first = ring->head;
++	idx = first;
++	for (f = 0; f <= nfrags; f++) {
++		bool last = f == nfrags;
++		unsigned int flen;
++		dma_addr_t dma;
++
++		if (f == 0) {
++			/* without fragments the padded length is mapped */
++			flen = nfrags ? skb_headlen(skb) : len;
++			dma = dma_map_single(&eth->pdev->dev, skb->data, flen,
++					     DMA_TO_DEVICE);
++		} else {
++			const skb_frag_t *frag = &skb_shinfo(skb)->frags[f - 1];
++
++			flen = skb_frag_size(frag);
++			dma = skb_frag_dma_map(&eth->pdev->dev, frag, 0, flen,
++					       DMA_TO_DEVICE);
++		}
++		if (dma_mapping_error(&eth->pdev->dev, dma))
++			goto unmap;
++
++		ring->map[idx].addr = dma;
++		ring->map[idx].len = flen;
++		ring->map[idx].page = f != 0;
++
++		desc = (struct rtl819x_tx_desc *)ring->desc + idx;
++		/* дескриптор мог остаться заполненным с прошлой отправки */
++		if (f == 0)
++			desc->opts1 = 0;
++		desc->addr = cpu_to_le32(dma);
++
++		/*
++		 * Длина куска у передающего дескриптора лежит в поле mlen,
++		 * то есть начиная с бита 15 opts2. В младших битах opts2
++		 * у передачи находятся vlantag и номера очередей. The last
++		 * piece also counts the FCS the hardware appends (vendor
++		 * _New_swNic_send_tso_sg).
++		 */
++		desc->opts2 = cpu_to_le32(((last ? flen + ETH_FCS_LEN : flen) <<
++					   RTL819X_TX_MLEN_SHIFT) &
++					  RTL819X_TX_MLEN_MASK);
++		desc->opts3 = cpu_to_le32(o3);
++		desc->opts4 = cpu_to_le32(o4);
++		desc->opts5 = cpu_to_le32(o5);
++
++		/* the skb is freed once the hardware is past its last piece */
++		ring->skb[idx] = last ? skb : NULL;
++
++		/*
++		 * Pieces after the first are handed over at once: the
++		 * hardware will not reach them before the first one is its.
++		 */
++		if (f)
++			desc->opts1 = cpu_to_le32(RTL819X_DESC_SWCORE_OWNED |
++						  (idx == ring->size - 1 ?
++						   RTL819X_DESC_WRAP : 0) |
++						  (last ? RTL819X_TX_LS : 0) | o1);
++
++		idx = (idx + 1) % ring->size;
++	}
+ 
+ 	/* адрес и длина должны быть видны раньше, чем железо увидит own */
+ 	dma_wmb();
++	desc = (struct rtl819x_tx_desc *)ring->desc + first;
+ 	desc->opts1 = cpu_to_le32(RTL819X_DESC_SWCORE_OWNED |
+-				  (ring->head == ring->size - 1 ?
++				  (first == ring->size - 1 ?
+ 				   RTL819X_DESC_WRAP : 0) |
+-				  RTL819X_TX_FS | RTL819X_TX_LS |
+-				  ((hwlen << RTL819X_TX_PHLEN_SHIFT) &
+-				   RTL819X_TX_PHLEN_MASK));
+-
+-	ring->head = next;
++				  RTL819X_TX_FS | (nfrags ? 0 : RTL819X_TX_LS) |
++				  o1);
+ 
+-	/* сказать контроллеру, что появился новый дескриптор */
+-	rtl819x_m32(eth, 0, RTL819X_TXFD, RTL819X_CPUICR);
++	ring->head = idx;
+ 
+-	/* ВРЕМЕННО (29.08): первые десять отправок. Если этих строк нет
+-	 * вовсе, кадры до драйвера не доходят и копать надо выше. */
+-	{
+-		static int _m;
++	/* stop early, so that the next frame of any shape is sure to fit */
++	if (rtl819x_tx_free(ring) < RTL819X_TX_WAKE)
++		netif_stop_queue(dev);
+ 
+-		if (_m < 10) {
+-			_m++;
+-			pr_info("rtl819x-tx: frame %d, len=%u head=%u tail=%u icr=%08x\n",
+-				_m, hwlen, ring->head, ring->tail,
+-				rtl819x_r32(eth, RTL819X_CPUICR));
+-		}
+-	}
++	/*
++	 * сказать контроллеру, что появился новый дескриптор; when the stack
++	 * has more frames queued right behind this one, the last kicks for all
++	 */
++	if (!netdev_xmit_more() || netif_queue_stopped(dev))
++		rtl819x_m32(eth, 0, RTL819X_TXFD, RTL819X_CPUICR);
+ 
+ 	spin_unlock_irqrestore(&eth->lock, flags);
+ 
+ 	return NETDEV_TX_OK;
++
++unmap:
++	while (idx != first) {
++		idx = (idx + ring->size - 1) % ring->size;
++		if (ring->map[idx].page)
++			dma_unmap_page(&eth->pdev->dev, ring->map[idx].addr,
++				       ring->map[idx].len, DMA_TO_DEVICE);
++		else
++			dma_unmap_single(&eth->pdev->dev, ring->map[idx].addr,
++					 ring->map[idx].len, DMA_TO_DEVICE);
++		ring->map[idx].len = 0;
++		ring->skb[idx] = NULL;
++		/* take back the pieces already handed over */
++		((struct rtl819x_tx_desc *)ring->desc + idx)->opts1 =
++			cpu_to_le32(idx == ring->size - 1 ? RTL819X_DESC_WRAP : 0);
++	}
++drop:
++	dev_kfree_skb_any(skb);
++drop_nofree:
++	spin_unlock_irqrestore(&eth->lock, flags);
++	dev->stats.tx_dropped++;
++	return NETDEV_TX_OK;
+ }
+ 
+ /* ---- жизненный цикл ---------------------------------------------------- */
+@@ -1980,6 +2203,8 @@
+ 
+ 	if (eth->soc->hw_init)
+ 		eth->soc->hw_init(eth);
++	/* JRDU4311: CPUICR1 bits for the enabled transmit offloads */
++	rtl819x_tx_offload_hw(eth, READ_ONCE(rtl819x_tx_offload));
+ 
+ 	ret = rtl819x_rings_init(eth);
+ 	if (ret) {
+@@ -2044,6 +2269,98 @@
+ 	return 0;
+ }
+ 
++/*
++ * JRDU4311: transmit offloads, a bit mask changeable at run time:
++ *   1 - the switch core fills in TCP/UDP-over-IPv4 checksums
++ *   2 - frames may come in pieces (scatter-gather), so the stack can
++ *       use GSO; the kernel allows it only together with 1
++ *   4 - TCP segmentation offload (TSO) by the switch core; needs 1 and 2
++ * 0 means none: the CPU computes every checksum, one descriptor per frame.
++ *
++ *   echo 3 > /sys/module/rtl819x/parameters/tx_offload
++ */
++/* all three on: verified on a JRDU4311 on 2026-12-08 (data intact, TCP and UDP) */
++#ifndef RTL819X_TX_OFFLOAD_DEFAULT
++#define RTL819X_TX_OFFLOAD_DEFAULT	7
++#endif
++static int rtl819x_tx_offload = RTL819X_TX_OFFLOAD_DEFAULT;
++
++/*
++ * CPUICR1 bits for the transmit offloads (vendor rtl865xc_asicregs.h and
++ * rtl_nic.c, RTL8197F with CONFIG_RTL_TSO). Without CF_TX_GATHER the NIC
++ * reads only the first descriptor's buffer and sends memory that follows
++ * it in place of the fragments; checksums are still filled in, so the
++ * receiver takes the garbage. CF_TSO_ID_SEL makes each TSO segment carry
++ * the next IP ID, as the stack itself would.
++ */
++#define RTL819X_CF_TSO_ID_SEL		BIT(4)
++#define RTL819X_CF_TX_GATHER		BIT(6)
++
++static void rtl819x_tx_offload_hw(struct rtl819x_eth *eth, int mask)
++{
++	unsigned long flags;
++	u32 set = 0;
++
++	if (mask & 2)
++		set |= RTL819X_CF_TX_GATHER;
++	if (mask & 4)
++		set |= RTL819X_CF_TSO_ID_SEL;
++
++	spin_lock_irqsave(&eth->lock, flags);
++	rtl819x_m32(eth, (RTL819X_CF_TX_GATHER | RTL819X_CF_TSO_ID_SEL) & ~set,
++		    set, RTL819X_CPUICR1);
++	spin_unlock_irqrestore(&eth->lock, flags);
++}
++
++static int rtl819x_tx_offload_set(const char *val,
++				  const struct kernel_param *kp)
++{
++	int ret, v, old;
++
++	ret = kstrtoint(val, 0, &v);
++	if (ret)
++		return ret;
++	if (v < 0 || v > 7)
++		return -EINVAL;
++	old = READ_ONCE(rtl819x_tx_offload);
++	WRITE_ONCE(rtl819x_tx_offload, v);
++
++	if (rtl819x_dev) {
++		struct rtl819x_eth *eth = netdev_priv(rtl819x_dev);
++
++		/* the hardware may do more than the stack asks, never less */
++		rtl819x_tx_offload_hw(eth, old | v);
++		rtnl_lock();
++		netdev_update_features(rtl819x_dev);
++		rtnl_unlock();
++		rtl819x_tx_offload_hw(eth, v);
++	}
++	return 0;
++}
++
++static const struct kernel_param_ops rtl819x_tx_offload_ops = {
++	.set = rtl819x_tx_offload_set,
++	.get = param_get_int,
++};
++module_param_cb(tx_offload, &rtl819x_tx_offload_ops, &rtl819x_tx_offload,
++		0644);
++MODULE_PARM_DESC(tx_offload,
++		 "bit mask: 1 checksum, 2 scatter-gather, 4 TSO");
++
++static netdev_features_t rtl819x_fix_features(struct net_device *dev,
++					      netdev_features_t features)
++{
++	int mask = READ_ONCE(rtl819x_tx_offload);
++
++	if (!(mask & 1))
++		features &= ~NETIF_F_IP_CSUM;
++	if (!(mask & 2))
++		features &= ~NETIF_F_SG;
++	if (!(mask & 4))
++		features &= ~NETIF_F_TSO;
++	return features;
++}
++
+ static void rtl819x_tx_timeout(struct net_device *dev, unsigned int txqueue)
+ {
+ 	netdev_warn(dev, "transmit timeout (queue %u)\n", txqueue);
+@@ -2056,6 +2373,7 @@
+ 	.ndo_set_mac_address	= rtl819x_set_mac_address,
+ 	.ndo_validate_addr	= eth_validate_addr,
+ 	.ndo_tx_timeout		= rtl819x_tx_timeout,
++	.ndo_fix_features	= rtl819x_fix_features,
+ 	/* аппаратный NAT: flowtable с флагом offload предлагает потоки */
+ 	.ndo_setup_tc		= rtl819x_hwnat_setup_tc,
+ };
+@@ -2279,6 +2597,15 @@
+ 	 */
+ 	dev->features |= NETIF_F_HW_VLAN_CTAG_TX | NETIF_F_HW_VLAN_CTAG_RX;
+ 	/*
++	 * JRDU4311: transmit checksum offload, scatter-gather and TSO, as far
++	 * as tx_offload allows (rtl819x_fix_features). Only untagged IPv4 is
++	 * parsed by the switch core, so VLAN uppers get none of it
++	 * (vlan_features stays empty) and tagged frames are finished by the
++	 * stack before they reach this driver.
++	 */
++	dev->hw_features |= NETIF_F_IP_CSUM | NETIF_F_SG | NETIF_F_TSO;
++	dev->features |= NETIF_F_IP_CSUM | NETIF_F_SG | NETIF_F_TSO;
++	/*
+ 	 * Аппаратный NAT: NETIF_F_HW_TC — билет входа для tc_can_offload()
+ 	 * и метка «этот netdev умеет offload» для ядра. Ядро само решает,
+ 	 * спрашивать ли нас: только когда flowtable объявлена `flags offload`.
 
 --- base/target/linux/rtl819x/files-6.18/drivers/spi/spi-realtek-rtl-snand.c
 +++ new/target/linux/rtl819x/files-6.18/drivers/spi/spi-realtek-rtl-snand.c

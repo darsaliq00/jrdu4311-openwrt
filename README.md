@@ -54,8 +54,11 @@ recovery, and the install overwrites the stock kernel (see "Risks").
 ## Known limits
 
 - Port-to-port traffic is switched in hardware at gigabit speed. Traffic to the
-  box itself is CPU-bound: about 200 Mbit/s in, 30-55 Mbit/s out (the Ethernet
-  driver has no TX checksum offload or scatter-gather yet).
+  box itself is CPU-bound: about 200 Mbit/s in and about 58 Mbit/s out (HTTP
+  download from uhttpd). The Ethernet driver now does TX checksum offload,
+  scatter-gather and TSO, but they only gained about 7%; the CPU is still
+  saturated elsewhere. They can be switched off at run time with
+  `echo 0 > /sys/module/rtl819x/parameters/tx_offload`.
 - PoE out on port 8 is always on. There is no software switch or power
   reading for it; the MCU's eFuse commands act on the box's own power input.
 - Front port 8 (PoE out): its LED lights, but OpenWrt does not drive it (its
