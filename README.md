@@ -38,6 +38,9 @@ recovery, and the install overwrites the stock kernel (see "Risks").
   MCU firmware and reset flags (`jrdu-mcu status` on the shell).
 - Hardware watchdog (`kmod-rtl819x-wdt`): loaded at boot and pinged by procd
   (30 s timeout). A user-space hang resets the box.
+- Port LEDs on front ports 1-7: on while linked, blinking with traffic. The
+  board wires them to other ports' LED pins, so the switch driver drives them
+  itself (`swconfig dev switch0 port N set led 0-3` overrides one).
 - Fixed LAN MAC address: the stock firmware keeps no MAC OpenWrt can read, so
   the first boot picks a locally administered one and stores it in
   `network.@device[0].macaddr`.
@@ -52,7 +55,8 @@ recovery, and the install overwrites the stock kernel (see "Risks").
   driver has no TX checksum offload or scatter-gather yet).
 - PoE out on port 8 is always on. There is no software switch or power
   reading for it; the MCU's eFuse commands act on the box's own power input.
-- Port LEDs and the green status LED are not driven yet.
+- Front port 8 has no port LED: its LED pin on the switch chip is shared with
+  the RGMII link to the CPU. The green status LED is not driven yet.
 - After a stock unit's boot-stop flag is set, every power-on pauses at the
   bootloader for a while before it continues.
 

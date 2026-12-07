@@ -27,6 +27,7 @@
 #include <linux/delay.h>
 #include <linux/io.h>
 #include <linux/mutex.h>
+#include <linux/workqueue.h>
 #include <linux/of.h>
 #include <linux/switch.h>
 
@@ -92,6 +93,9 @@ struct rtl8370b_priv {
 	u32 trunk[RTL8370B_NUM_TRUNKS];		/* swconfig port masks */
 	bool port_disable[RTL8370B_NUM_PHY_PORTS];
 	u32 port_led[RTL8370B_NUM_PHY_PORTS];
+	struct delayed_work led_work;
+	u64 led_octets[RTL8370B_NUM_PHY_PORTS];
+	u16 led_force[3];			/* last written 0x1b08/a/c */
 	u32 igr_rate[RTL8370B_NUM_PHY_PORTS];	/* kbit/s, 0 = unlimited */
 	u32 egr_rate[RTL8370B_NUM_PHY_PORTS];
 	char buf[4096];
@@ -608,7 +612,7 @@ static int rtl8370b_sw_get_port_link(struct switch_dev *dev, int port,
 static int rtl8370b_sw_reset_switch(struct switch_dev *dev)
 {
 	struct rtl8370b_priv *priv = container_of(dev, struct rtl8370b_priv, swdev);
-	int ret, i;
+	int ret;
 
 	/*
 	 * Clear the VLAN table and start again from a single VLAN 1 with every
@@ -635,15 +639,7 @@ static int rtl8370b_sw_reset_switch(struct switch_dev *dev)
 	memset(priv->port_disable, 0, sizeof(priv->port_disable));
 	memset(priv->igr_rate, 0, sizeof(priv->igr_rate));
 	memset(priv->egr_rate, 0, sizeof(priv->egr_rate));
-	for (i = 0; i < RTL8370B_NUM_PHY_PORTS; i++) {
-		rtk_led_group_t g;
-
-		if (!priv->port_led[i])
-			continue;
-		for (g = LED_GROUP_0; g < LED_GROUP_END; g++)
-			rtk_led_modeForce_set(i, g, LED_FORCE_NORMAL);
-		priv->port_led[i] = 0;
-	}
+	memset(priv->port_led, 0, sizeof(priv->port_led));
 	return ret ? -EIO : 0;
 }
 
@@ -774,27 +770,127 @@ static int rtl8370b_sw_get_port_disable(struct switch_dev *dev,
 }
 
 /*
+ * Front port LEDs.
+ *
+ * The board wires its front LEDs to RTL8370B parallel LED pins, but not to
+ * the pins of their own ports, so the chip's link/activity logic would
+ * light the wrong LED. Mapped on the test unit by forcing each pin:
+ *
+ *   front port      1   2   3   4   5   6   7   8
+ *   switch port     0   1   2   3   4   5   6   7
+ *   LED pin (p,g)  2,0 2,2 3,0 3,2 3,1 4,1 4,0  -
+ *
+ * The pins of ports 5-7 are shared with the RGMII link to the CPU
+ * (enabling any of them stops CPU traffic), so only the pins of ports 0-4
+ * are enabled, and front port 8 has no LED we can drive. The LEDs are
+ * active high. Every pin is in force mode and a work item drives it from
+ * the port's link state, blinking (chip blink generator) while the port's
+ * octet counters move.
+ */
+#define RTL8370B_LED_PERIOD	msecs_to_jiffies(500)
+#define RTL8370B_LED_FORCE_BASE	0x1b08	/* + 2 * group, 2 bits per port */
+
+static const struct { s8 pin; s8 group; } rtl8370b_front_led[] = {
+	{ 2, 0 }, { 2, 2 }, { 3, 0 }, { 3, 2 }, { 3, 1 }, { 4, 1 }, { 4, 0 },
+	{ -1, -1 },
+};
+
+static void rtl8370b_led_write(struct rtl8370b_priv *priv, const u16 *force)
+{
+	int g;
+
+	for (g = 0; g < 3; g++) {
+		if (force[g] == priv->led_force[g])
+			continue;
+		if (!smi_write(RTL8370B_LED_FORCE_BASE + 2 * g, force[g]))
+			priv->led_force[g] = force[g];
+	}
+}
+
+static void rtl8370b_led_work(struct work_struct *work)
+{
+	struct rtl8370b_priv *priv = container_of(to_delayed_work(work),
+						  struct rtl8370b_priv, led_work);
+	u16 force[3] = { 0xaaaa, 0xaaaa, 0xaaaa };	/* every pin off */
+	int i;
+
+	/*
+	 * The SDK's MIB read is several SMI transactions through shared
+	 * indirect-access registers; swconfig calls hold sw_mutex, so skip
+	 * this round instead of interleaving with one.
+	 */
+	if (!mutex_trylock(&priv->swdev.sw_mutex))
+		goto out;
+
+	for (i = 0; i < ARRAY_SIZE(rtl8370b_front_led); i++) {
+		int pin = rtl8370b_front_led[i].pin;
+		int g = rtl8370b_front_led[i].group;
+		rtk_port_mac_ability_t st;
+		unsigned long long rx = 0, tx = 0;
+		u32 mode = LED_FORCE_OFF;
+
+		if (pin < 0)
+			continue;
+
+		if (priv->port_led[i]) {
+			mode = priv->port_led[i];
+		} else {
+			memset(&st, 0, sizeof(st));
+			if (!rtk_port_macStatus_get(sw_to_rtk(i), &st) &&
+			    st.link == PORT_LINKUP) {
+				rtk_stat_port_get(sw_to_rtk(i), STAT_IfInOctets, &rx);
+				rtk_stat_port_get(sw_to_rtk(i), STAT_IfOutOctets, &tx);
+				mode = rx + tx != priv->led_octets[i] ?
+				       LED_FORCE_BLINK : LED_FORCE_ON;
+				priv->led_octets[i] = rx + tx;
+			}
+		}
+
+		force[g] &= ~(3 << (pin * 2));
+		force[g] |= mode << (pin * 2);
+	}
+
+	rtl8370b_led_write(priv, force);
+	mutex_unlock(&priv->swdev.sw_mutex);
+out:
+	schedule_delayed_work(&priv->led_work, RTL8370B_LED_PERIOD);
+}
+
+static void rtl8370b_led_init(struct rtl8370b_priv *priv)
+{
+	static const u16 off[3] = { 0xaaaa, 0xaaaa, 0xaaaa };
+
+	/* Force every pin off before the pins are enabled */
+	priv->led_force[0] = priv->led_force[1] = priv->led_force[2] = 0;
+	rtl8370b_led_write(priv, off);
+	/* Active high on ports 0-4; ports 5-7 keep the reset value */
+	smi_write(0x1b0e, 0x0000);
+	smi_write(0x1b0f, 0x7400);
+	/* PARA_LED_IO_EN1 (groups 0, 1) and EN2 (group 2): ports 0-4 only */
+	smi_write(0x1b24, 0x1f1f);
+	smi_write(0x1b25, 0x001f);
+
+	INIT_DELAYED_WORK(&priv->led_work, rtl8370b_led_work);
+	schedule_delayed_work(&priv->led_work, 0);
+}
+
+/*
  * Port LED override: 0 = normal (link/activity), 1 = blink, 2 = off,
- * 3 = on. Applied at once to all three LED groups of the port, so it
- * works without "swconfig ... set apply".
+ * 3 = on, for the front LED of the port (none on front port 8). The LED
+ * work item applies it within half a second, without "set apply".
  */
 static int rtl8370b_sw_set_port_led(struct switch_dev *dev,
 				    const struct switch_attr *attr,
 				    struct switch_val *val)
 {
 	struct rtl8370b_priv *priv = container_of(dev, struct rtl8370b_priv, swdev);
-	rtk_led_group_t g;
-	int ret = 0;
 
 	if (val->port_vlan >= RTL8370B_NUM_PHY_PORTS ||
 	    val->value.i < LED_FORCE_NORMAL || val->value.i >= LED_FORCE_END)
 		return -EINVAL;
 
-	for (g = LED_GROUP_0; g < LED_GROUP_END; g++)
-		if (rtk_led_modeForce_set(val->port_vlan, g, val->value.i))
-			ret = -EIO;
 	priv->port_led[val->port_vlan] = val->value.i;
-	return ret;
+	return 0;
 }
 
 static int rtl8370b_sw_get_port_led(struct switch_dev *dev,
@@ -1291,6 +1387,7 @@ static int rtl8370b_probe(struct platform_device *pdev)
 	}
 
 	platform_set_drvdata(pdev, priv);
+	rtl8370b_led_init(priv);
 	dev_info(dev, "RTL8370B at chip id 0x%04x, %s, CPU port %d, registered as %s\n",
 		 id, init ? "initialised" : "attached", RTL8370B_CPU_PORT,
 		 priv->swdev.devname);
@@ -1306,6 +1403,7 @@ static void rtl8370b_remove(struct platform_device *pdev)
 {
 	struct rtl8370b_priv *priv = platform_get_drvdata(pdev);
 
+	cancel_delayed_work_sync(&priv->led_work);
 	unregister_switch(&priv->swdev);
 	rtl8370b_intsw_clear(priv->dev);
 	smi_sck = NULL;
