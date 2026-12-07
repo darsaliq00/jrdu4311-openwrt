@@ -597,7 +597,25 @@
  
  	for (r = 0; r < eth->soc->rx_rings && done < budget; r++)
  		done += rtl819x_rx_ring_poll(eth, r, budget - done);
-@@ -790,18 +827,31 @@
+@@ -772,36 +809,35 @@
+ 	 */
+ 	hw = (cdp - (u32)ring->dma) / sizeof(struct rtl819x_tx_desc);
+ 
+-	/* ВРЕМЕННО (29.08): первые десять разборов печатаем целиком.
+-	 * Надо понять, движется ли железо по кольцу и сходится ли
+-	 * арифметика адресов: cdp из регистра против ring->dma. */
+-	{
+-		static int _n;
+-
+-		if (_n < 10) {
+-			_n++;
+-			pr_info("rtl819x-tx: cdp=%08x dma=%08x hw=%u head=%u tail=%u size=%u\n",
+-				cdp, (u32)ring->dma, hw, ring->head,
+-				ring->tail, ring->size);
+-		}
+-	}
+-
+ 	if (hw >= ring->size)
  		return;
  
  	while (ring->tail != hw) {
@@ -637,7 +655,7 @@
  
  			napi_consume_skb(ring->skb[ring->tail], budget);
  			ring->skb[ring->tail] = NULL;
-@@ -1157,6 +1207,30 @@
+@@ -1157,6 +1193,30 @@
  	return 0;
  }
  
@@ -668,7 +686,16 @@
  
  /*
   * Строка таблицы L2 (MAC -> порты) внутреннего свитча. Формат и хеш строки —
-@@ -1353,6 +1427,8 @@
+@@ -1206,7 +1266,7 @@
+ 
+ 	rtl_sw_w(RTL_SWTCR0, ~RTL_EN_STOP_TLU & rtl_sw_r(RTL_SWTCR0));
+ 
+-	pr_info("rtl819x-sw: L2 row %u (idx %u) fid %u <- %08x %08x, ret %d\n",
++	pr_debug("rtl819x-sw: L2 row %u (idx %u) fid %u <- %08x %08x, ret %d\n",
+ 		stroka, stroka << 2, fid, slovo[0], slovo[1], ret);
+ 	return ret;
+ }
+@@ -1353,6 +1413,8 @@
  
  static struct net_device *rtl819x_dev;	/* для MAC роутера в router_set */
  
@@ -677,7 +704,7 @@
  static void rtl819x_router_set(bool on)
  {
  	int ret;
-@@ -1390,6 +1466,8 @@
+@@ -1390,6 +1452,8 @@
  		ret = rtl819x_intsw_zapis_vlan(RTL_NASH_VID, RTL_LAN_PORTY,
  					       0x11E, 0);
  	}
@@ -686,7 +713,7 @@
  	pr_info("rtl819x: router mode %s (vlan %d) MACCR1=%08x P0GMIICR=%08x PVCR0=%08x\n",
  		on ? "ON" : "off", ret, rtl_sw_r(0xBB804058),
  		rtl_sw_r(0xBB80414C), rtl_sw_r(RTL_PVCR(0)));
-@@ -1609,6 +1687,30 @@
+@@ -1609,15 +1673,39 @@
  	.proc_write   = rtl819x_hs_zapis,
  };
  
@@ -710,14 +737,59 @@
 +	for (port = 0; port <= 5; port++)
 +		rtl819x_intsw_pvid(port, 8);
 +	rtl819x_intsw_pvid(8, 1);
-+	pr_info("rtl819x: JRDU4311 fixup P0GMIICR=%08x PVCR0=%08x\n",
++	pr_debug("rtl819x: JRDU4311 fixup P0GMIICR=%08x PVCR0=%08x\n",
 +		rtl_sw_r(0xBB80414C), rtl_sw_r(RTL_PVCR(0)));
 +}
 +
  static void rtl819x_intsw_nastroit(void)
  {
  	unsigned int port;
-@@ -1758,6 +1860,7 @@
+ 	int ret;
+ 
+-	pr_info("rtl819x-sw: before PCRP0=%08x PCRP1=%08x PCRP3=%08x\n",
++	pr_debug("rtl819x-sw: before PCRP0=%08x PCRP1=%08x PCRP3=%08x\n",
+ 		rtl_sw_r(RTL_PCRP(0)), rtl_sw_r(RTL_PCRP(1)),
+ 		rtl_sw_r(RTL_PCRP(3)));
+-	pr_info("rtl819x-sw: before PSRP0=%08x PSRP1=%08x PSRP3=%08x PSRP4=%08x\n",
++	pr_debug("rtl819x-sw: before PSRP0=%08x PSRP1=%08x PSRP3=%08x PSRP4=%08x\n",
+ 		rtl_sw_r(RTL_PSRP(0)), rtl_sw_r(RTL_PSRP(1)),
+ 		rtl_sw_r(RTL_PSRP(3)), rtl_sw_r(RTL_PSRP(4)));
+ 
+@@ -1696,10 +1784,10 @@
+ 	rtl_sw_w(RTL_PCRP(7), 0x1C7F0038);
+ 	rtl_sw_w(RTL_PCRP(8), 0x207F0038);
+ 
+-	pr_info("rtl819x-sw: after  PCRP0=%08x PCRP1=%08x PCRP3=%08x\n",
++	pr_debug("rtl819x-sw: after  PCRP0=%08x PCRP1=%08x PCRP3=%08x\n",
+ 		rtl_sw_r(RTL_PCRP(0)), rtl_sw_r(RTL_PCRP(1)),
+ 		rtl_sw_r(RTL_PCRP(3)));
+-	pr_info("rtl819x-sw: after  PSRP0=%08x PSRP1=%08x PSRP3=%08x\n",
++	pr_debug("rtl819x-sw: after  PSRP0=%08x PSRP1=%08x PSRP3=%08x\n",
+ 		rtl_sw_r(RTL_PSRP(0)), rtl_sw_r(RTL_PSRP(1)),
+ 		rtl_sw_r(RTL_PSRP(3)));
+ 
+@@ -1730,7 +1818,7 @@
+ 	rtl819x_intsw_pvid(8, RTL_NASH_VID);
+ 	rtl819x_intsw_pvid(0, RTL_WAN_VID);
+ 
+-	pr_info("rtl819x-sw: VLAN %u = ports 1-4,8 untagged, port 0 tagged\n",
++	pr_debug("rtl819x-sw: VLAN %u = ports 1-4,8 untagged, port 0 tagged\n",
+ 		RTL_NASH_VID);
+ 
+ 	/*
+@@ -1743,9 +1831,9 @@
+ 	 * внешнему свитчу, а на процессоре - драйверу (eth0.8).
+ 	 */
+ 	ret = rtl819x_intsw_zapis_vlan(RTL_WAN_VID, 0x101, 0x000, 1);
+-	pr_info("rtl819x-sw: VLAN %u (WAN) = port 0 and 8, FID 1, result %d\n",
++	pr_debug("rtl819x-sw: VLAN %u (WAN) = port 0 and 8, FID 1, result %d\n",
+ 		RTL_WAN_VID, ret);
+-	pr_info("rtl819x-sw: PVCR0=%08x PVCR1=%08x PVCR2=%08x PVCR4=%08x\n",
++	pr_debug("rtl819x-sw: PVCR0=%08x PVCR1=%08x PVCR2=%08x PVCR4=%08x\n",
+ 		rtl_sw_r(RTL_PVCR(0)), rtl_sw_r(RTL_PVCR(1)),
+ 		rtl_sw_r(RTL_PVCR(2)), rtl_sw_r(RTL_PVCR(4)));
+ 
+@@ -1758,6 +1846,7 @@
  	 * в нём маска портов FFFF, у нас был ноль.
  	 */
  	rtl_sw_w(0xBB804008, 0x4000FFFF);
@@ -725,7 +797,16 @@
  
  	/*
  	 * Снимок всего блока регистров коммутатора - для сличения с тем, что
-@@ -1781,14 +1884,99 @@
+@@ -1768,7 +1857,7 @@
+ 		unsigned int a;
+ 
+ 		for (a = 0xBB804000; a < 0xBB804F00; a += 32)
+-			pr_info("SWREG %08x: %08x %08x %08x %08x %08x %08x %08x %08x\n",
++			pr_debug("SWREG %08x: %08x %08x %08x %08x %08x %08x %08x %08x\n",
+ 				a,
+ 				rtl_sw_r(a +  0), rtl_sw_r(a +  4),
+ 				rtl_sw_r(a +  8), rtl_sw_r(a + 12),
+@@ -1781,14 +1870,99 @@
  
  }
  
@@ -827,7 +908,7 @@
  	unsigned long flags;
  	u16 vid;
  
-@@ -1797,11 +1985,12 @@
+@@ -1797,11 +1971,12 @@
  	/*
  	 * Отправленное освобождает NAPI (rtl819x_poll). Здесь — только если
  	 * кольцо забито: вдруг железо уже прошло дальше, а NAPI ещё не успел.
@@ -843,7 +924,7 @@
  		/* кольцо забито — просим стек придержать поток */
  		netif_stop_queue(dev);
  		spin_unlock_irqrestore(&eth->lock, flags);
-@@ -1816,24 +2005,34 @@
+@@ -1816,24 +1991,34 @@
  	vid = rtl819x_tx_vid(skb);
  	if (skb_vlan_tag_present(skb) && !READ_ONCE(rtl819x_router)) {
  		skb = __vlan_hwaccel_push_inside(skb);
@@ -889,7 +970,7 @@
  	}
  
  	len = max_t(unsigned int, skb->len, ETH_ZLEN);
-@@ -1844,119 +2043,143 @@
+@@ -1844,119 +2029,143 @@
  	 */
  	hwlen = len + ETH_FCS_LEN;
  
@@ -932,8 +1013,9 @@
  	 */
 -	desc->opts3 = cpu_to_le32((READ_ONCE(rtl819x_router) && vid ? vid :
 -				   RTL_NASH_VID) & 0xFFF);
--
--	/*
++	o3 |= (READ_ONCE(rtl819x_router) && vid ? vid : RTL_NASH_VID) & 0xFFF;
+ 
+ 	/*
 -	 * Порт назначения указываем явно. Полагаться на hwlkup нельзя:
 -	 * он велит свитчу найти порт по таблице MAC-адресов, а таблица
 -	 * пуста — заполнять её некому, пока свитч не настроен. Маска всех
@@ -958,9 +1040,8 @@
 -	 * Без hwlkup решать свитчу нечего: он обязан отправить кадр
 -	 * ровно в те порты, которые перечислены ниже.
 -	 */
-+	o3 |= (READ_ONCE(rtl819x_router) && vid ? vid : RTL_NASH_VID) & 0xFFF;
- 
- 	/*
+-
+-	/*
 -	 * Порты назначения: 0..4 внутреннего коммутатора, маска 0x1F.
 -	 * Нулевой обязателен — через него идёт RGMII на внешний свитч
 -	 * RTL8367D, а гнёзда сидят на нём. Порты 1..4 никуда не
@@ -985,8 +1066,7 @@
 -	desc->opts5 = cpu_to_le32(RTL819X_TX_EXTSPA_CPU <<
 -				  RTL819X_TX_EXTSPA_SHIFT);
 +	o5 |= RTL819X_TX_EXTSPA_CPU << RTL819X_TX_EXTSPA_SHIFT;
- 
--	ring->skb[ring->head] = skb;
++
 +	first = ring->head;
 +	idx = first;
 +	for (f = 0; f <= nfrags; f++) {
@@ -1032,7 +1112,8 @@
 +		desc->opts3 = cpu_to_le32(o3);
 +		desc->opts4 = cpu_to_le32(o4);
 +		desc->opts5 = cpu_to_le32(o5);
-+
+ 
+-	ring->skb[ring->head] = skb;
 +		/* the skb is freed once the hardware is past its last piece */
 +		ring->skb[idx] = last ? skb : NULL;
 +
@@ -1059,15 +1140,15 @@
 -				  RTL819X_TX_FS | RTL819X_TX_LS |
 -				  ((hwlen << RTL819X_TX_PHLEN_SHIFT) &
 -				   RTL819X_TX_PHLEN_MASK));
--
--	ring->head = next;
 +				  RTL819X_TX_FS | (nfrags ? 0 : RTL819X_TX_LS) |
 +				  o1);
  
--	/* сказать контроллеру, что появился новый дескриптор */
--	rtl819x_m32(eth, 0, RTL819X_TXFD, RTL819X_CPUICR);
+-	ring->head = next;
 +	ring->head = idx;
  
+-	/* сказать контроллеру, что появился новый дескриптор */
+-	rtl819x_m32(eth, 0, RTL819X_TXFD, RTL819X_CPUICR);
+-
 -	/* ВРЕМЕННО (29.08): первые десять отправок. Если этих строк нет
 -	 * вовсе, кадры до драйвера не доходят и копать надо выше. */
 -	{
@@ -1118,7 +1199,7 @@
  }
  
  /* ---- жизненный цикл ---------------------------------------------------- */
-@@ -1980,6 +2203,8 @@
+@@ -1980,6 +2189,8 @@
  
  	if (eth->soc->hw_init)
  		eth->soc->hw_init(eth);
@@ -1127,7 +1208,16 @@
  
  	ret = rtl819x_rings_init(eth);
  	if (ret) {
-@@ -2044,6 +2269,98 @@
+@@ -2005,7 +2216,7 @@
+ 		unsigned int a;
+ 
+ 		for (a = 0xB8010000; a < 0xB8010200; a += 32)
+-			pr_info("NICREG %08x: %08x %08x %08x %08x %08x %08x %08x %08x\n",
++			pr_debug("NICREG %08x: %08x %08x %08x %08x %08x %08x %08x %08x\n",
+ 				a,
+ 				rtl_sw_r(a +  0), rtl_sw_r(a +  4),
+ 				rtl_sw_r(a +  8), rtl_sw_r(a + 12),
+@@ -2044,6 +2255,98 @@
  	return 0;
  }
  
@@ -1226,7 +1316,7 @@
  static void rtl819x_tx_timeout(struct net_device *dev, unsigned int txqueue)
  {
  	netdev_warn(dev, "transmit timeout (queue %u)\n", txqueue);
-@@ -2056,6 +2373,7 @@
+@@ -2056,6 +2359,7 @@
  	.ndo_set_mac_address	= rtl819x_set_mac_address,
  	.ndo_validate_addr	= eth_validate_addr,
  	.ndo_tx_timeout		= rtl819x_tx_timeout,
@@ -1234,7 +1324,7 @@
  	/* аппаратный NAT: flowtable с флагом offload предлагает потоки */
  	.ndo_setup_tc		= rtl819x_hwnat_setup_tc,
  };
-@@ -2279,6 +2597,15 @@
+@@ -2279,6 +2583,15 @@
  	 */
  	dev->features |= NETIF_F_HW_VLAN_CTAG_TX | NETIF_F_HW_VLAN_CTAG_RX;
  	/*
