@@ -231,7 +231,7 @@
 
 --- base/target/linux/rtl819x/dts/rtl8197f_comtrend_jrdu4311.dts
 +++ new/target/linux/rtl819x/dts/rtl8197f_comtrend_jrdu4311.dts
-@@ -0,0 +1,85 @@
+@@ -0,0 +1,116 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Comtrend JRDU4311 (Jio RMDU) - RTL8197F-VG, 64 MiB DDR2, 128 MiB SPI-NAND
@@ -245,9 +245,40 @@
 +
 +#include "RTL8197FVG.dtsi"
 +
++#include <dt-bindings/gpio/gpio.h>
++#include <dt-bindings/leds/common.h>
++
 +/ {
 +	compatible = "comtrend,jrdu4311", "realtek,rtl8197f-soc";
 +	model = "Comtrend JRDU4311";
++
++	aliases {
++		led-boot = &led_status_red;
++		led-failsafe = &led_status_red;
++		led-running = &led_status_green;
++		led-upgrade = &led_status_red;
++	};
++
++	/*
++	 * Front red/green status LED, from the stock kernel's pin table
++	 * (LED_G = GPIO 5, LED_R = GPIO 9 on the E-H bank). Both active high.
++	 */
++	leds {
++		compatible = "gpio-leds";
++
++		led_status_green: led-0 {
++			color = <LED_COLOR_ID_GREEN>;
++			function = LED_FUNCTION_STATUS;
++			gpios = <&gpio1 5 GPIO_ACTIVE_HIGH>;
++		};
++
++		led_status_red: led-1 {
++			color = <LED_COLOR_ID_RED>;
++			function = LED_FUNCTION_STATUS;
++			gpios = <&gpio1 9 GPIO_ACTIVE_HIGH>;
++			default-state = "on";
++		};
++	};
 +
 +	memory {
 +		device_type = "memory";

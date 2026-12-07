@@ -64,7 +64,7 @@ return view.extend({
 		    m, s, o;
 
 		m = new form.Map('network', _('Switch features'),
-			_('Extra features of the RTL8370MB switch: IGMP snooping, loop detection, link aggregation, and per-port off switch and rate limits. VLANs and port mirroring are on the Switch page. Save & Apply reloads the network, which may drop connections for a few seconds.'));
+			_('Extra features of the RTL8370MB switch: IGMP snooping, loop detection, link aggregation, and per-port off switch, rate limits and LED. VLANs and port mirroring are on the Switch page. Save & Apply reloads the network, which may drop connections for a few seconds.'));
 
 		if (!sw) {
 			m.description += ' ' + _('No switch0 section was found in /etc/config/network.');
@@ -97,7 +97,7 @@ return view.extend({
 		o.rmempty = true;
 
 		s = m.section(form.GridSection, 'switch_port', _('Ports'),
-			_('Rate limits are in kbit/s, rounded down to steps of 8; empty or 0 means no limit. Turning a port off restarts its link when it is turned on again (about 13 s).'));
+			_('Rate limits are in kbit/s, rounded down to steps of 8; empty or 0 means no limit. Turning a port off restarts its link when it is turned on again (about 13 s). LED sets the front port LED; front port 8 has none. The red/green status LED is under System > LED Configuration.'));
 		s.addremove = false;
 		s.anonymous = true;
 		s.sortable = false;
@@ -140,6 +140,19 @@ return view.extend({
 		o.datatype = 'range(0,1048568)';
 		o.placeholder = _('none');
 		o.rmempty = true;
+
+		o = s.option(form.ListValue, 'led', _('LED'));
+		o.value('', _('Link/activity'));
+		o.value('2', _('Off'));
+		o.value('3', _('On'));
+		o.value('1', _('Blink'));
+		o.rmempty = true;
+		o.textvalue = function(section_id) {
+			/* Front port 8's LED pin is shared with the link to the CPU */
+			if (uci.get('network', section_id, 'port') == '7')
+				return _('none');
+			return form.ListValue.prototype.textvalue.apply(this, arguments);
+		};
 
 		return m.render();
 	}

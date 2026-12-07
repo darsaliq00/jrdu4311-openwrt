@@ -40,7 +40,10 @@ recovery, and the install overwrites the stock kernel (see "Risks").
   (30 s timeout). A user-space hang resets the box.
 - Port LEDs on front ports 1-7: on while linked, blinking with traffic. The
   board wires them to other ports' LED pins, so the switch driver drives them
-  itself (`swconfig dev switch0 port N set led 0-3` overrides one).
+  itself. LuCI Network > Switch features sets each one to link/activity, off,
+  on or blink.
+- Red/green status LED: red while booting or upgrading, green once the box is
+  up. LuCI System > LED Configuration can change it.
 - Fixed LAN MAC address: the stock firmware keeps no MAC OpenWrt can read, so
   the first boot picks a locally administered one and stores it in
   `network.@device[0].macaddr`.
@@ -55,8 +58,9 @@ recovery, and the install overwrites the stock kernel (see "Risks").
   driver has no TX checksum offload or scatter-gather yet).
 - PoE out on port 8 is always on. There is no software switch or power
   reading for it; the MCU's eFuse commands act on the box's own power input.
-- Front port 8 has no port LED: its LED pin on the switch chip is shared with
-  the RGMII link to the CPU. The green status LED is not driven yet.
+- Front port 8 (PoE out): its LED lights, but OpenWrt does not drive it (its
+  pin on the switch chip is shared with the RGMII link to the CPU), and what it
+  shows has not been checked yet.
 - After a stock unit's boot-stop flag is set, every power-on pauses at the
   bootloader for a while before it continues.
 
