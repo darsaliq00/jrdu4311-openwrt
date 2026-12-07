@@ -1,0 +1,3 @@
+# JRDU4311 has no RTC: remember the time NTP just set, so the next boot
+# starts from it (see /etc/init.d/jrdu-persist).
+[ "$ACTION" = "stratum" ] && [ -d /persist ] && touch /persist/.clock

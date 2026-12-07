@@ -38,6 +38,11 @@ recovery, and the install overwrites the stock kernel (see "Risks").
   MCU firmware and reset flags (`jrdu-mcu status` on the shell).
 - Hardware watchdog (`kmod-rtl819x-wdt`): loaded at boot and pinged by procd
   (30 s timeout). A user-space hang resets the box.
+- Fixed LAN MAC address: the stock firmware keeps no MAC OpenWrt can read, so
+  the first boot picks a locally administered one and stores it in
+  `network.@device[0].macaddr`.
+- No RTC on the board: the clock is restored at boot from the last shutdown
+  or NTP sync, then NTP corrects it.
 - 60-minute soak under load: no lost pings or HTTP requests, no errors.
 
 ## Known limits
@@ -152,7 +157,13 @@ network without opening the case, after which you continue from step 1.
    box does not fight your router.
 
 Later upgrades: LuCI System > Backup / Flash Firmware with a new
-`jrdu4311-bank.img`, or `sysupgrade` on the shell.
+`jrdu4311-bank.img`, or `sysupgrade` on the shell. Settings are kept, but
+packages you added with `apk` are removed when a new image boots (they may not
+match its kernel). `/etc/apk/world` still lists them, so put them back with:
+
+```
+apk update && apk add $(cat /etc/apk/world)
+```
 
 **Upgrading from v0.1.0:** that release ships `/lib/upgrade/do_stage2`
 without the execute bit, so its upgrade stops before writing anything (the box

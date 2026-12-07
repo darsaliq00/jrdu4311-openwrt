@@ -1,0 +1,17 @@
+#!/bin/sh
+# JRDU4311: the stock firmware does not keep the Ethernet MAC anywhere the
+# OpenWrt kernel can read (MP_DATA holds the PCB ID and seeds, not a MAC), so
+# the driver picks a random one on every boot. Hosts and routers on the LAN
+# then see a new device after each reboot. Give br-lan a fixed, locally
+# administered address once; /etc lives on the persist partition, so it is
+# kept across reboots and upgrades. Set a different one with
+# "uci set network.@device[0].macaddr=..." if you want.
+[ -n "$(uci -q get network.@device[0].macaddr)" ] && exit 0
+
+set -- $(hexdump -n 6 -e '6/1 "%u "' /dev/urandom)
+# Clear the multicast bit and set the locally administered bit.
+mac=$(printf '%02x:%02x:%02x:%02x:%02x:%02x' $(( ($1 & 0xfc) | 0x02 )) $2 $3 $4 $5 $6)
+
+uci set network.@device[0].macaddr="$mac"
+uci commit network
+exit 0

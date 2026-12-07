@@ -12,8 +12,15 @@
 # may not match the new one. /etc/apk/world still lists what was
 # installed, so "apk add $(cat /etc/apk/world)" puts it back.
 #
+# The board has no RTC, so the clock starts at 1970 on every boot. The last
+# known time is kept as the mtime of /persist/.clock (touched at shutdown and
+# after each NTP sync, see /etc/hotplug.d/ntp/20-jrdu-clock) and the clock is
+# set from it at boot, so logs and file times stay roughly right until NTP
+# answers.
+#
 # Factory reset: "jrdu-persist reset" from the shell, then reboot.
 START=05
+STOP=99
 EXTRA_COMMANDS="reset status"
 EXTRA_HELP="	reset	Wipe all persistent changes at the next boot
 	status	Show persistent storage use"
@@ -42,6 +49,7 @@ start() {
 	[ -e /dev/ubi0_0 ] || ubimkvol /dev/ubi0 -N data -m >/dev/null 2>&1 || { log "ubimkvol failed"; return 1; }
 	mkdir -p /persist
 	mount -t ubifs ubi0:data /persist || { log "mount failed"; return 1; }
+	restore_clock
 
 	if [ -e /persist/.reset ]; then
 		log "factory reset: clearing all persistent changes"
@@ -67,6 +75,18 @@ start() {
 			log "overlay on /$d failed"
 	done
 	log "overlay on /etc /root /bin /sbin /lib /usr /www from mtd$mtd"
+}
+
+restore_clock() {
+	local t
+	[ -e /persist/.clock ] || return 0
+	t=$(date -r /persist/.clock +%s 2>/dev/null) || return 0
+	[ "$(date +%s)" -lt "$t" ] && date -s "@$t" >/dev/null &&
+		log "clock set to $(date) from the last shutdown"
+}
+
+stop() {
+	[ -d /persist ] && touch /persist/.clock
 }
 
 reset() {
