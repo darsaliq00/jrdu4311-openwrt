@@ -44,9 +44,11 @@ recovery, and the install overwrites the stock kernel (see "Risks").
   on or blink.
 - Red/green status LED: red while booting or upgrading, green once the box is
   up. LuCI System > LED Configuration can change it.
-- Fixed LAN MAC address: the stock firmware keeps no MAC OpenWrt can read, so
-  the first boot picks a locally administered one and stores it in
-  `network.@device[0].macaddr`.
+- Factory LAN MAC address: the first boot reads it from the stock hardware
+  settings and stores it in `network.@device[0].macaddr`. Installs that started
+  on v0.2.4 or older keep the random address they were given; to switch, run
+  `uci set network.@device[0].macaddr=$(jrdu-info mac)`, `uci commit network`
+  and reboot.
 - No RTC on the board: the clock is restored at boot from the last shutdown
   or NTP sync, then NTP corrects it.
 - 60-minute soak under load: no lost pings or HTTP requests, no errors.
@@ -70,9 +72,15 @@ recovery, and the install overwrites the stock kernel (see "Risks").
 ## Risks
 
 - **The stock kernel in bank 1 gets overwritten.** When the bootloader's boot
-  counter reaches its maximum it copies bank 2 over bank 1, and sending a
+  counter reaches its maximum (10) it copies bank 2 over bank 1, and sending a
   `cr6c` bank image to the bootloader's TFTP server burns it into bank 1. Back
   up the whole NAND (every `/dev/mtdN` from stock Linux) before you start.
+  Nothing resets the counter under OpenWrt, so the copy comes within 10 boots
+  while the bootloader's dual-image flag is on, as it is from the factory. Step
+  4 of the install turns the flag off. That it stops the copy is read from the
+  bootloader's code and not yet confirmed by a test on the board.
+  `jrdu-info boot` shows the counter and the flag; the flag can only be changed
+  from stock Linux.
 - **Never TFTP a `cr6c` bank image to the bootloader.** Only the raw
   `initramfs-kernel.bin` goes over TFTP; the bank image is written from
   OpenWrt.
@@ -82,7 +90,15 @@ recovery, and the install overwrites the stock kernel (see "Risks").
   box off.
 - OpenWrt uses NAND 0x4000000-0x5000000 for its settings partition. On
   R1.0.13 that area lies unused inside the stock rootfs2 partition; it is
-  erased the first time OpenWrt boots.
+  formatted the first time OpenWrt boots, **including the first RAM boot** in
+  step 2 of the install.
+- **A bad NAND block in bank 2 rules this port out for that unit.** The
+  bootloader reads the bank as one contiguous run. `sysupgrade` checks for bad
+  or remapped blocks and stops before erasing anything if it finds one.
+- The port is tested on units with Macronix flash only. Some units carry a
+  Winbond chip. Since the versions after v0.2.4 the flash tool no longer
+  assumes Macronix settings, but nobody has confirmed a Winbond unit yet. Do
+  not use v0.2.4 or older on one.
 
 ## Install (as done on the test unit)
 
@@ -142,10 +158,13 @@ network without opening the case, after which you continue from step 1.
    J 80a00000
    ```
 
-   OpenWrt now runs from RAM. Nothing has been written to flash yet.
+   OpenWrt now runs from RAM. The boot banks are still untouched, but this
+   first boot already formats the settings partition (NAND
+   0x4000000-0x5000000, see "Risks").
 
-3. **In OpenWrt (RAM),** reachable at 192.168.33.10 (root, no password yet):
-   copy the bank image over and write it to bank 2:
+3. **In OpenWrt (RAM),** reachable at 192.168.33.10 (root, no password yet;
+   there is no DHCP server, so give your PC an address such as
+   192.168.33.2/24): copy the bank image over and write it to bank 2:
 
    ```
    scp -O jrdu4311-bank.img root@192.168.33.10:/tmp/
@@ -156,16 +175,55 @@ network without opening the case, after which you continue from step 1.
    From stock Linux:
 
    ```
-   boot-cfg get_all     # note the current values
-   boot-cfg set_bank 1  # bank 2; set_bank 0 is bank 1 (stock)
+   boot-cfg get_all        # note the current values
+   killall timelycheck     # stock daemon, may reset these settings
+   boot-cfg set_cnt 0      # restart the boot counter
+   boot-cfg set_fw_dual 0  # no copy of bank 2 over bank 1
+   boot-cfg set_bank 1     # bank 2; set_bank 0 is bank 1 (stock)
+   boot-cfg get_all        # bootbank=1, bootcnt=0, is_fw_dual_image=0
    reboot
    ```
 
    After this power-on the box boots OpenWrt from flash.
 
 5. Set a root password, then set the LAN address you want in LuCI
-   (Network > Interfaces). The DHCP server on lan is off by default, so the
-   box does not fight your router.
+   (Network > Interfaces). On a fresh install the DHCP server and IPv6 router
+   advertisements on lan are off, so the box does not fight your router.
+   Installs that started on v0.2.4 or older keep the setting they have, and
+   there the server is on unless you turned it off: LuCI Network > Interfaces
+   > lan > DHCP Server > "Ignore interface".
+
+### Install without a serial cable
+
+> **Not tested on a board yet.** The script was only tried in a simulation of
+> the stock firmware. If OpenWrt does not start afterwards, you need the serial
+> cable to recover, so have one at hand.
+
+`install-from-stock.sh` (in the release, or `tools/` here) replaces steps 1 to
+4. It needs a root shell on the stock firmware, over the network is enough, and
+stock must be running from bank 1, as it does from the factory.
+
+1. Back up every `/dev/mtdN` to your PC.
+2. Copy the script and `jrdu4311-bank.img` to `/tmp`. The stock firmware has no
+   `scp`, so pipe them through SSH:
+
+   ```
+   ssh root@192.168.33.1 "cat > /tmp/jrdu4311-bank.img" < jrdu4311-bank.img
+   ssh root@192.168.33.1 "cat > /tmp/install-from-stock.sh" < install-from-stock.sh
+   ```
+
+3. In the stock shell, run it with the md5 from `jrdu4311-bank.img.md5`:
+
+   ```
+   sh /tmp/install-from-stock.sh /tmp/jrdu4311-bank.img <md5>
+   reboot
+   ```
+
+The script writes bank 2, reads it back, and changes the boot settings only if
+the data matches. It refuses to start on units where bank 2 has replaced flash
+blocks. Continue with step 5 above.
+
+### Upgrades
 
 Later upgrades: LuCI System > Backup / Flash Firmware with a new
 `jrdu4311-bank.img`, or `sysupgrade` on the shell. Settings are kept, but
@@ -204,15 +262,16 @@ both files.
 |------|------|
 | `build/` | Build script, pinned versions, target patch, kernel config, Dockerfile |
 | `rtl8370b/` | `kmod-switch-rtl8370b`, the RTL8370MB swconfig driver |
-| `snand.c` | Raw SPI-NAND tool used for flashing and `sysupgrade` |
+| `snand.c` | Raw SPI-NAND tool, used by `sysupgrade` to check what it wrote |
 | `mcu/` | `jrdu-mcu`, the power/PoE MCU tool, and its init script |
 | `luci-jrdu-mcu/` | LuCI Power / PoE page |
 | `luci-jrdu-switch/` | LuCI Switch features page |
 | `upgrade/` | sysupgrade support (`jrdu4311.sh`) |
 | `jrdu-persist` | Persistent settings and packages on UBIFS |
+| `build/files/` | First-boot defaults and `jrdu-info` (factory MAC, boot counter) |
 | `rtl8370init.c`, `rtlsmi.c` | Userspace switch init (fallback) and SMI register tool |
 | `mkcvimg.py` | Wraps the kernel as a `cr6c` bank image |
-| `tools/` | Serial console and bootloader helpers used during bring-up (`console.py`, `uart_*.py`, `tftp_put.py`, `bl.py`, `flashboot.py`) |
+| `tools/` | Serial console and bootloader helpers used during bring-up (`console.py`, `uart_*.py`, `tftp_put.py`, `bl.py`, `flashboot.py`), and `install-from-stock.sh` |
 | `rtl819x-wdt/` | `kmod-rtl819x-wdt`, the hardware watchdog module |
 | `docs/PORTING_NOTES.md` | Full bring-up log: registers, protocols, test results |
 | `docs/switch-dumps/` | RTL8370B register dumps from the bring-up |
@@ -232,4 +291,5 @@ was tested on real hardware.
 ## License
 
 The code in this repository is GPL-2.0-only (see [LICENSE](LICENSE)), as are
-OpenWrt and the Linux kernel it builds on.
+OpenWrt and the Linux kernel it builds on. A file whose header names another
+license follows its header: the two kernel modules are GPL-2.0-or-later.

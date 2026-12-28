@@ -4,7 +4,9 @@
 # root on a UBIFS volume in the "persist" MTD partition, mounted as
 # overlays before any other service starts, so settings and packages
 # installed with apk both survive a reboot. The partition is formatted
-# on first use. Runs before syslog, so messages go to the kernel log.
+# on first use only: if it already holds UBI data that cannot be attached,
+# it is left alone and the box runs without saved settings.
+# Runs before syslog, so messages go to the kernel log.
 #
 # /etc and /root always keep their changes. Packages live in the other
 # overlays (bin, sbin, lib, usr, www); those are cleared when a different
@@ -20,7 +22,8 @@
 #
 # Factory reset: "jrdu-persist reset" from the shell, then reboot.
 START=05
-STOP=99
+# Before umount (STOP=90), which leaves /persist read-only.
+STOP=89
 EXTRA_COMMANDS="reset status"
 EXTRA_HELP="	reset	Wipe all persistent changes at the next boot
 	status	Show persistent storage use"
@@ -37,12 +40,31 @@ image_id() {
 	cat /proc/version /etc/openwrt_version /etc/jrdu4311-build 2>/dev/null | md5sum | cut -c1-32
 }
 
+# True if any erase block of the partition starts with a UBI header.
+has_ubi_data() {
+	local i=0
+	while [ "$i" -lt 128 ]; do
+		[ "$(dd if="/dev/mtd$1ro" bs=2048 skip=$((i * 64)) count=1 2>/dev/null |
+			head -c 4 | hexdump -v -e '4/1 "%02x"')" = 55424923 ] && return 0
+		i=$((i + 1))
+	done
+	return 1
+}
+
 start() {
 	local mtd d id
+	# A second start (LuCI's System > Startup has a button for it) must not
+	# touch the partition that is in use.
+	grep -q ' /persist ubifs ' /proc/mounts && return 0
 	mtd=$(grep '"persist"' /proc/mtd | cut -d: -f1 | tr -dc 0-9)
 	[ -n "$mtd" ] || { log "no persist partition"; return 1; }
-	if ! ubiattach -m "$mtd" -d 0 /dev/ubi_ctrl >/dev/null 2>&1; then
-		log "attach failed, erasing mtd$mtd"
+	if [ ! -e /dev/ubi0 ] && ! ubiattach -m "$mtd" -d 0 /dev/ubi_ctrl >/dev/null 2>&1; then
+		if has_ubi_data "$mtd"; then
+			log "attach failed but mtd$mtd holds UBI data, not erasing it;" \
+				"settings are NOT loaded. To start over: mtd erase persist; reboot"
+			return 1
+		fi
+		log "first use, erasing mtd$mtd"
 		mtd erase persist >/dev/null 2>&1
 		ubiattach -m "$mtd" -d 0 /dev/ubi_ctrl >/dev/null 2>&1 || { log "ubi attach failed"; return 1; }
 	fi

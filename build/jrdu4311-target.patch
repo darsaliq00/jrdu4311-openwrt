@@ -73,21 +73,30 @@
 
 --- base/target/linux/rtl819x/base-files/lib/upgrade/jrdu4311.sh
 +++ new/target/linux/rtl819x/base-files/lib/upgrade/jrdu4311.sh
-@@ -0,0 +1,102 @@
+@@ -0,0 +1,195 @@
 +# sysupgrade for the Comtrend JRDU4311 (RTL8197F + RTL8370B).
 +#
 +# The board runs an initramfs image (kernel with built-in root) from boot
 +# bank 2 at NAND 0x3000000, 6 MiB. The image is a "cr6c" bank image made by
 +# mkcvimg.py; the bootloader loads it into RAM, so nothing in bank 2 is in use
-+# while OpenWrt runs and it can be rewritten in place. The kernel has no MTD
-+# partition for the bank, so it is written with snand (raw SPI-NAND access
-+# through /dev/mem), the same way it was first installed.
++# while OpenWrt runs and it can be rewritten in place. It is written through
++# the kernel's NAND driver (partition "bank2"). That driver orders the bytes of
++# each 32-bit word the other way round than the bootloader, so the image is
++# byte-swapped on the way in ("snand swab").
++#
++# The result is read back with snand, which uses the bootloader's byte order
++# and does not go through the kernel (raw SPI-NAND access through /dev/mem).
++# If the kernel's writes do not verify twice, snand also writes the bank. snand
++# and the kernel share one NAND controller, so /persist is read-only meanwhile.
++#
++# The bootloader reads the bank as one contiguous run, so a bank with a bad
++# or remapped block is refused before anything is erased.
 +#
 +# Bank 1 (stock firmware) and the bootloader are never touched. Settings and
 +# packages live on the "persist" partition (see /etc/init.d/jrdu-persist), so
 +# "keep settings" needs no backup; without it, persist is wiped at the next
 +# boot. The root is an initramfs, so stage2 does not switch to a ramdisk and
-+# /persist stays mounted where it is. Each step is also appended to
++# /persist stays mounted where it is. Each step is also logged to
 +# /persist/.upgrade.log, which survives the reboot. If the write cannot be
 +# verified after three tries, stage2 exits and the board reboots; when that
 +# happens after the erase, bank 2 is empty and the board is recovered over the
@@ -95,6 +104,7 @@
 +
 +JRDU_BANK=0x3000000
 +JRDU_BANK_SIZE=0x600000
++JRDU_LOG=
 +
 +jrdu_board() {
 +	[ "$(cat /tmp/sysinfo/board_name 2>/dev/null)" = "comtrend,jrdu4311" ]
@@ -109,10 +119,74 @@
 +
 +jrdu_log() {
 +	v "$@"
-+	echo "$(date '+%F %T') $*" >> "$(jrdu_persist)/.upgrade.log" 2>/dev/null
++	echo "$(date '+%F %T') $*" 2>/dev/null >> "${JRDU_LOG:-$(jrdu_persist)/.upgrade.log}"
++}
++
++# Keep the kernel off the NAND controller while snand uses it. The log goes
++# to RAM meanwhile.
++jrdu_freeze() {
++	sync
++	mount -o remount,ro "$1" 2>/dev/null ||
++		jrdu_log "Could not make $1 read-only, writing anyway."
++	JRDU_LOG=/tmp/jrdu-upgrade.log
++	# Let UBI's background thread finish the erases the sync queued.
++	sleep 2
++}
++
++jrdu_thaw() {
++	mount -o remount,rw "$1" 2>/dev/null
++	JRDU_LOG=
++	cat /tmp/jrdu-upgrade.log 2>/dev/null >> "$1/.upgrade.log"
++}
++
++# Print the /dev/mtdN name of an MTD partition.
++jrdu_mtd() {
++	sed -n "s/^\(mtd[0-9]*\):.*\"$1\"\$/\1/p" /proc/mtd
++}
++
++# Print one 2 KiB page of the whole-chip partition, $2 bytes per line. The
++# kernel's view of a little-endian table word is its value in plain hex.
++jrdu_page() {
++	dd if="/dev/$(jrdu_mtd nand-all)ro" bs=2048 skip=$(($1 / 2048)) count=1 2>/dev/null |
++		hexdump -v -e "$2/1 \"%02x\" \"\n\""
++}
++
++# True if the stock bad-block tables move any block of bank 2 (blocks
++# 384-431). The stock firmware keeps one 32-bit physical block number per
++# block at 0x100000 and 8-byte replacement records at 0x160000, each with the
++# bad block in its first two hex-printed bytes, up to an fffe/ffff record.
++# If 0x100000 does not look like such a table, there is nothing to go by.
++jrdu_bank_remapped() {
++	local map want b=384
++
++	map=$(jrdu_page 0x100000 4 | sed -n '385,432p')
++	[ "$(echo "$map" | grep '^00000[0-3]..$' | sort -u | wc -l)" -eq 48 ] || {
++		jrdu_log "No stock bad-block table recognised; not checked for moved blocks."
++		return 1
++	}
++	want=$(while [ $b -lt 432 ]; do printf '%08x\n' $b; b=$((b + 1)); done)
++	[ "$map" = "$want" ] || return 0
++	jrdu_page 0x160000 8 | sed -n '1,51p' | sed '/^fff[ef]/,$d' | grep -q '^01[89a]'
++}
++
++# Print how many bad blocks the kernel sees in bank 2.
++jrdu_bad_blocks() {
++	cat "/sys/class/mtd/$(jrdu_mtd bank2)/bad_blocks" 2>/dev/null || echo 0
++}
++
++jrdu_write_kernel() {
++	snand swab "$1" | mtd -q write - bank2
++}
++
++jrdu_write_snand() {
++	snand eccon &&
++	snand erase $JRDU_BANK $JRDU_BANK_SIZE &&
++	snand write $JRDU_BANK "$1"
 +}
 +
 +jrdu_check_image() {
++	local bad
++
 +	[ "$#" -gt 1 ] && return 1
 +	[ -x /usr/sbin/snand ] || {
 +		v "snand is missing, cannot write bank 2."
@@ -120,7 +194,17 @@
 +	}
 +	/usr/sbin/snand cvcheck "$1" >/dev/null 2>/tmp/jrdu-cvcheck.err || {
 +		v "Not a JRDU4311 bank image: $(cat /tmp/jrdu-cvcheck.err)"
-+		v "Use the owrt_bank2*.img made by mkcvimg.py."
++		v "Use jrdu4311-bank.img from a release or build, not the initramfs kernel."
++		return 1
++	}
++	bad=$(jrdu_bad_blocks)
++	[ "$bad" -eq 0 ] || {
++		v "Bank 2 has $bad bad block(s); the bootloader could not load an image from it."
++		return 1
++	}
++	jrdu_bank_remapped && {
++		v "The stock bad-block table moves blocks of bank 2, so an image written"
++		v "at its normal address would not be the one the bootloader loads."
 +		return 1
 +	}
 +	jrdu_log "Image check passed: $1"
@@ -128,21 +212,19 @@
 +}
 +
 +jrdu_do_upgrade() {
-+	local img="$1" size want got try p
++	local img="$1" size want got how p
 +
 +	p=$(jrdu_persist)
 +	size=$(wc -c < "$img")
 +	want=$(md5sum "$img" | cut -d' ' -f1)
 +	jrdu_log "Upgrade: $img, $size bytes, md5 $want, persist at $p"
 +
-+	# Wipe settings at the next boot unless they are to be kept.
-+	if [ -z "$UPGRADE_BACKUP" ]; then
-+		if touch "$p/.reset"; then
-+			jrdu_log "Settings will be reset at the next boot."
-+		else
-+			jrdu_log "Could not mark persist for reset; settings are kept."
-+		fi
-+	fi
++	# "sysupgrade -F" skips the image check, but not this.
++	[ "$(jrdu_bad_blocks)" -eq 0 ] || {
++		jrdu_log "Bank 2 has a bad block; it was not changed."
++		sync
++		exit 1
++	}
 +
 +	# The upgrade takes about as long as the 30 s watchdog timeout. Stop the
 +	# hardware watchdog (WDTCNR 0xA5xxxxxx) so it cannot reset the board
@@ -150,18 +232,28 @@
 +	busybox devmem 0x1800311C 32 0xA5240000 2>/dev/null &&
 +		jrdu_log "Hardware watchdog stopped for the write."
 +
-+	for try in 1 2 3; do
-+		jrdu_log "Writing bank 2, try $try..."
-+		sync
-+		snand setfeat 0xb0 0x10 >/dev/null &&
-+		snand erase $JRDU_BANK $JRDU_BANK_SIZE &&
-+		snand write $JRDU_BANK "$img" || {
-+			jrdu_log "snand failed (exit $?)."
++	jrdu_freeze "$p"
++	for how in kernel kernel snand; do
++		jrdu_log "Writing bank 2 ($how)..."
++		jrdu_write_$how "$img" || {
++			jrdu_log "Write failed."
 +			continue
 +		}
++		# The bootloader reads with ECC on, so check it that way.
++		snand eccon
 +		got=$(snand read $JRDU_BANK "$size" | md5sum | cut -d' ' -f1)
 +		[ "$got" = "$want" ] && {
 +			jrdu_log "Bank 2 verified (md5 $want)."
++			jrdu_thaw "$p"
++			# Wipe settings at the next boot unless they are to be
++			# kept. Only now, so a failed upgrade never loses them.
++			if [ -z "$UPGRADE_BACKUP" ]; then
++				if touch "$p/.reset"; then
++					jrdu_log "Settings will be reset at the next boot."
++				else
++					jrdu_log "Could not mark persist for reset; settings are kept."
++				fi
++			fi
 +			sync
 +			return 0
 +		}
@@ -169,6 +261,7 @@
 +	done
 +
 +	jrdu_log "Bank 2 could not be written; recover over the serial console."
++	jrdu_thaw "$p"
 +	sync
 +	exit 1
 +}
@@ -231,15 +324,14 @@
 
 --- base/target/linux/rtl819x/dts/rtl8197f_comtrend_jrdu4311.dts
 +++ new/target/linux/rtl819x/dts/rtl8197f_comtrend_jrdu4311.dts
-@@ -0,0 +1,116 @@
+@@ -0,0 +1,125 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Comtrend JRDU4311 (Jio RMDU) - RTL8197F-VG, 64 MiB DDR2, 128 MiB SPI-NAND
-+ * (MX35LF1GE4AB, not supported yet), external RTL8370B switch.
++ * (MX35LF1GE4AB), external RTL8370B switch.
 + *
-+ * Bring-up DTS for RAM (initramfs) boot only: no flash, no switch driver.
-+ * The bootloader's recovery path initialises the RTL8370B, so the SoC NIC
-+ * alone is enough for a first link test.
++ * The switch has no node here: kmod-switch-rtl8370b binds to the board's
++ * compatible string and brings its own GPIO lookup table.
 + */
 +/dts-v1/;
 +
@@ -308,8 +400,9 @@
 + * (stock kernel __spi_nand_pio_cmd uses 0xb801a404/a408/a410/a414/a440).
 + * Stock polls the controller, so no interrupt is given.
 + *
-+ * Whole chip read-only for now: the stock firmware remaps bad blocks with
-+ * its own table, so logical stock partition offsets are not physical ones.
++ * Only "persist" and "bank2" are writable. The stock firmware remaps bad
++ * blocks with its own table, so on a chip that has any, its partition offsets
++ * are not the physical ones used here.
 + */
 +/ {
 +	snand: spi@1801a400 {
@@ -344,18 +437,19 @@
 +					label = "persist";
 +					reg = <0x4000000 0x1000000>;
 +				};
++
++				/*
++				 * The boot bank OpenWrt is loaded from; sysupgrade writes
++				 * it. Last, so "persist" stays mtd1.
++				 */
++				partition@3000000 {
++					label = "bank2";
++					reg = <0x3000000 0x600000>;
++				};
 +			};
 +		};
 +	};
 +};
-
---- base/target/linux/rtl819x/files-6.18/arch/mips/realtek/Makefile
-+++ new/target/linux/rtl819x/files-6.18/arch/mips/realtek/Makefile
-@@ -4,3 +4,4 @@
- 
- obj-$(CONFIG_SOC_RTL8197D) += rtl819x-timer.o
- obj-$(CONFIG_SOC_RTL8196E) += rtl819x-timer.o
-+
 
 --- base/target/linux/rtl819x/files-6.18/arch/mips/realtek/gpio.c
 +++ new/target/linux/rtl819x/files-6.18/arch/mips/realtek/gpio.c
@@ -368,137 +462,6 @@
  		gpio_pin,
  		realtek_gpio_read(ctrl, 0x00),
  		realtek_gpio_read(ctrl, 0x08),
-
---- base/target/linux/rtl819x/files-6.18/arch/mips/realtek/rtl819x-wdt.c
-+++ new/target/linux/rtl819x/files-6.18/arch/mips/realtek/rtl819x-wdt.c
-@@ -0,0 +1,127 @@
-+// SPDX-License-Identifier: GPL-2.0-or-later
-+/*
-+ * Watchdog for the RTL8197F (Comtrend JRDU4311).
-+ *
-+ * WDTCNR at 0x1800311C, values taken from the stock Comtrend R1.0.8 kernel:
-+ *   bits 31:24  0xA5 stops the watchdog, anything else runs it
-+ *   bit  23     write 1 to restart the count (kick)
-+ *   bits 22:21  OVSEL low bits, bits 18:17 OVSEL high bits; the watchdog
-+ *               fires after 2^(15 + OVSEL) ticks
-+ * The tick is the 200 MHz bus clock divided by the CDBR divisor (0x18003118,
-+ * bits 31:16; 14 on this board). Stock uses 2^24 ticks (0x00240000), about
-+ * 1.17 s, the longest it offers. That is shorter than the user-space ping
-+ * interval, so the watchdog core kicks the hardware twice a second while user
-+ * space (procd) keeps pinging /dev/watchdog. If user space stops pinging for
-+ * "timeout" seconds, or the kernel locks up, the board resets.
-+ *
-+ * Built into the kernel (arch/mips/realtek/, CONFIG_WATCHDOG_CORE): procd
-+ * opens /dev/watchdog early in boot, before modules are loaded, so a module
-+ * would never be used. Boot parameter: rtl819x_wdt.timeout=<seconds>.
-+ */
-+#include <linux/io.h>
-+#include <linux/module.h>
-+#include <linux/watchdog.h>
-+
-+#define RTL819X_CDBR		0x18003118
-+#define CDBR_OFF		0x0
-+#define WDTCNR_OFF		0x4
-+
-+#define WDT_STOP		(0xa5u << 24)
-+#define WDT_KICK		BIT(23)
-+#define WDT_OVSEL_2_24		((2u << 17) | (1u << 21))	/* 0x00240000 */
-+
-+#define BUS_HZ			200000000u
-+#define DEFAULT_TIMEOUT		30
-+
-+static bool nowayout = WATCHDOG_NOWAYOUT;
-+module_param(nowayout, bool, 0);
-+MODULE_PARM_DESC(nowayout, "Watchdog cannot be stopped once started");
-+
-+static unsigned int timeout = DEFAULT_TIMEOUT;
-+module_param(timeout, uint, 0);
-+MODULE_PARM_DESC(timeout, "Watchdog timeout in seconds (default 30)");
-+
-+static void __iomem *base;
-+
-+static int rtl819x_wdt_start(struct watchdog_device *wdd)
-+{
-+	writel(WDT_OVSEL_2_24 | WDT_KICK, base + WDTCNR_OFF);
-+	return 0;
-+}
-+
-+static int rtl819x_wdt_stop(struct watchdog_device *wdd)
-+{
-+	writel(WDT_STOP | WDT_OVSEL_2_24, base + WDTCNR_OFF);
-+	return 0;
-+}
-+
-+static int rtl819x_wdt_ping(struct watchdog_device *wdd)
-+{
-+	writel(readl(base + WDTCNR_OFF) | WDT_KICK, base + WDTCNR_OFF);
-+	return 0;
-+}
-+
-+static int rtl819x_wdt_set_timeout(struct watchdog_device *wdd, unsigned int t)
-+{
-+	wdd->timeout = t;
-+	return 0;
-+}
-+
-+static const struct watchdog_info rtl819x_wdt_info = {
-+	.options = WDIOF_KEEPALIVEPING | WDIOF_SETTIMEOUT | WDIOF_MAGICCLOSE,
-+	.identity = "RTL819x watchdog",
-+};
-+
-+static const struct watchdog_ops rtl819x_wdt_ops = {
-+	.owner = THIS_MODULE,
-+	.start = rtl819x_wdt_start,
-+	.stop = rtl819x_wdt_stop,
-+	.ping = rtl819x_wdt_ping,
-+	.set_timeout = rtl819x_wdt_set_timeout,
-+};
-+
-+static struct watchdog_device rtl819x_wdt_dev = {
-+	.info = &rtl819x_wdt_info,
-+	.ops = &rtl819x_wdt_ops,
-+	.min_timeout = 2,
-+	.max_timeout = 3600,
-+};
-+
-+static int __init rtl819x_wdt_init(void)
-+{
-+	unsigned int div, hw_ms;
-+	int ret;
-+
-+	base = ioremap(RTL819X_CDBR, 8);
-+	if (!base)
-+		return -ENOMEM;
-+
-+	div = readl(base + CDBR_OFF) >> 16;
-+	if (!div)
-+		div = 14;
-+	/* 2^24 ticks of BUS_HZ / div, in ms */
-+	hw_ms = (u32)div_u64((u64)(1u << 24) * div * 1000, BUS_HZ);
-+
-+	/* Kick at a third of the hardware period, well inside it. */
-+	rtl819x_wdt_dev.max_hw_heartbeat_ms = hw_ms * 2 / 3;
-+	rtl819x_wdt_dev.timeout = timeout;
-+	watchdog_set_nowayout(&rtl819x_wdt_dev, nowayout);
-+	watchdog_stop_on_reboot(&rtl819x_wdt_dev);
-+
-+	/* Make sure it is stopped until someone opens it. */
-+	rtl819x_wdt_stop(&rtl819x_wdt_dev);
-+
-+	ret = watchdog_register_device(&rtl819x_wdt_dev);
-+	if (ret) {
-+		iounmap(base);
-+		return ret;
-+	}
-+	pr_info("rtl819x-wdt: hardware period %u ms (divisor %u), timeout %u s\n",
-+		hw_ms, div, rtl819x_wdt_dev.timeout);
-+	return 0;
-+}
-+
-+device_initcall(rtl819x_wdt_init);
-+
-+MODULE_DESCRIPTION("RTL8197F watchdog (Comtrend JRDU4311)");
-+MODULE_LICENSE("GPL");
 
 --- base/target/linux/rtl819x/files-6.18/drivers/net/ethernet/rtl819x_eth.c
 +++ new/target/linux/rtl819x/files-6.18/drivers/net/ethernet/rtl819x_eth.c
@@ -1798,9 +1761,9 @@
  TARGET_DEVICES += transerv_ts7022
 +
 +# Comtrend JRDU4311 (Jio RMDU) - RTL8197F-VG, 64 MiB RAM, SPI-NAND.
-+# RAM-boot bring-up only: the initramfs kernel is left WITHOUT the cvimg
-+# header so the stock bootloader's TFTP server only loads it to RAM and
-+# never treats it as a flashable image. Boot it with "J 80a00000".
++# The initramfs kernel is left WITHOUT the cvimg header so the stock
++# bootloader's TFTP server only loads it to RAM (boot it with "J 80a00000")
++# and never burns it to flash. build.sh wraps it into the bank image.
 +define Device/comtrend_jrdu4311
 +  SOC := rtl8197f
 +  DEVICE_VENDOR := Comtrend

@@ -3,17 +3,31 @@
  * from userspace via /dev/mem, PIO only. Used on the Comtrend JRDU4311 to
  * write a boot bank from OpenWrt when no serial console is available.
  *
- * Page size 2048, block 128 KiB (MX35LF1GE4AB). On-die ECC is left as the
- * bootloader configured it.
+ * For 1 Gbit chips with 2048-byte pages, 128 KiB blocks and on-die ECC, such
+ * as Macronix MX35LF1GE4AB (tested) or Winbond W25N01GV. On-die ECC is left as
+ * it is; the bootloader needs it on, so run "snand eccon" before writing.
  *
  *   snand id
  *   snand feat                      show feature registers A0/B0/C0
- *   snand read  <addr> <len> [s]    dump to stdout (s = byte-swap each word)
+ *   snand eccon                     turn on-die ECC on, keep the other settings
+ *   snand read  <addr> <len> [s]    dump to stdout (s = byte-swap each word),
+ *                                   exit 2 if a page could not be corrected
  *   snand erase <addr> <len>        block erase (addr/len multiple of 128 KiB)
  *   snand write <addr> <file> [s]   program pages (addr page aligned)
+ *   snand badblocks <addr> <len>    list blocks marked bad (exit 3 if any)
  *   snand cvcheck <file>            check a cr6c bank image before writing it
+ *   snand swab <file>               byte-swap each word of a file to stdout,
+ *                                   the order /dev/mtdN needs to get the same
+ *                                   data on the chip as "snand write"
  *
  * Without 's' the 32-bit data register value is stored little-endian.
+ *
+ * erase and write look for bad-block marks first and change nothing if the
+ * range has one (exit 3): the bootloader reads a bank as one contiguous run,
+ * so skipping a block would not help, and erasing it could lose the mark.
+ *
+ * The kernel's NAND driver uses the same controller and does not know about
+ * this program. Nothing may use an MTD or UBI device while it runs.
  */
 #include <fcntl.h>
 #include <stdint.h>
@@ -33,9 +47,11 @@
 #define SR    (OFF + 0x40)
 #define PAGE  2048
 #define BLOCK 0x20000
+#define EXIT_BAD 3
 
 static volatile uint8_t *m;
 static int swapw;
+static int eccfail;
 
 static uint32_t rr(int o) { return *(volatile uint32_t *)(m + o); }
 static void wr(int o, uint32_t v) { *(volatile uint32_t *)(m + o) = v; }
@@ -102,6 +118,12 @@ static int wait_oip(uint8_t *st)
 
 static void wren(void) { cs(1); head(0x06, 0, 0); cs(0); }
 
+static void setfeat(uint8_t a, uint8_t v)
+{
+	wren();
+	cs(1); head(0x1f, a, 1); wd4((uint32_t)v << 24, 1); cs(0);
+}
+
 static int read_page(uint32_t row, uint8_t *buf)
 {
 	int i;
@@ -111,6 +133,10 @@ static int read_page(uint32_t row, uint8_t *buf)
 	if (wait_oip(&st)) return -1;
 	if (getenv("SNAND_STAT"))
 		fprintf(stderr, "row 0x%x status %02x ecc %d\n", row, st, (st >> 4) & 3);
+	if (st & 0x20) {
+		fprintf(stderr, "uncorrectable data at 0x%x\n", row * PAGE);
+		eccfail = 1;
+	}
 	cs(1); head(0x03, 0, 2); dummy();
 	for (i = 0; i < PAGE; i += 4) {
 		v = rd4(4);
@@ -148,6 +174,33 @@ static int erase_block(uint32_t row)
 	if (wait_oip(&st)) return -1;
 	if (st & 4) { fprintf(stderr, "erase fail row 0x%x st %02x\n", row, st); return -1; }
 	return 0;
+}
+
+/*
+ * A block is bad when either of the first two spare bytes of its first page
+ * is not 0xff, the same test the kernel uses (spinand_isbad). The controller
+ * shifts data in MSB first, so those are the top two bytes of the word.
+ */
+static int block_bad(uint32_t row)
+{
+	uint32_t v;
+	cs(1); head(0x13, row, 3); cs(0);
+	if (wait_oip(NULL)) return -1;
+	cs(1); head(0x03, PAGE, 2); dummy(); v = rd4(4); cs(0);
+	return (v >> 16) != 0xffff;
+}
+
+/* 0 = no bad block in the range, else the exit code to use */
+static int check_range(uint32_t a, uint32_t n)
+{
+	uint32_t p;
+	int bad, ret = 0;
+	for (p = a & ~(BLOCK - 1); p < a + n; p += BLOCK) {
+		bad = block_bad(p / PAGE);
+		if (bad < 0) return 1;
+		if (bad) { fprintf(stderr, "bad block at 0x%x\n", p); ret = EXIT_BAD; }
+	}
+	return ret;
 }
 
 /*
@@ -208,6 +261,22 @@ static int cvcheck(const char *path)
 	return 0;
 }
 
+static int swab_file(const char *path)
+{
+	FILE *f = fopen(path, "rb");
+	uint8_t b[4];
+	size_t r;
+
+	if (!f) { perror(path); return 1; }
+	while ((r = fread(b, 1, 4, f)) > 0) {
+		memset(b + r, 0xff, 4 - r);
+		putchar(b[3]); putchar(b[2]); putchar(b[1]); putchar(b[0]);
+	}
+	r = ferror(f);
+	fclose(f);
+	return r || fflush(stdout) ? 1 : 0;
+}
+
 int main(int argc, char **argv)
 {
 	int fd;
@@ -216,6 +285,8 @@ int main(int argc, char **argv)
 	if (argc < 2) goto usage;
 	if (!strcmp(argv[1], "cvcheck") && argc >= 3)
 		return cvcheck(argv[2]);
+	if (!strcmp(argv[1], "swab") && argc >= 3)
+		return swab_file(argv[2]);
 	fd = open("/dev/mem", O_RDWR | O_SYNC);
 	if (fd < 0) { perror("/dev/mem"); return 1; }
 	m = mmap(NULL, 0x1000, PROT_READ | PROT_WRITE, MAP_SHARED, fd, BASE);
@@ -244,10 +315,16 @@ int main(int argc, char **argv)
 	}
 	if (!strcmp(argv[1], "setfeat") && argc >= 4) {
 		uint32_t a = strtoul(argv[2], NULL, 0), v = strtoul(argv[3], NULL, 0);
-		wren();
-		cs(1); head(0x1f, a, 1); wd4(v << 24, 1); cs(0);
+		setfeat(a, v);
 		printf("%02x = %02x\n", a, getfeat(a));
 		return 0;
+	}
+	if (!strcmp(argv[1], "eccon")) {
+		/* Other bits matter too: on Winbond, bit 3 selects normal reads. */
+		setfeat(0xb0, getfeat(0xb0) | 0x10);
+		if (getfeat(0xb0) & 0x10) return 0;
+		fprintf(stderr, "on-die ECC does not turn on\n");
+		return 1;
 	}
 	if (!strcmp(argv[1], "feat")) {
 		printf("A0 %02x B0 %02x C0 %02x\n", getfeat(0xa0), getfeat(0xb0), getfeat(0xc0));
@@ -262,11 +339,16 @@ int main(int argc, char **argv)
 			if (read_page(p / PAGE, buf)) return 1;
 			fwrite(buf + s, 1, e - s, stdout);
 		}
-		return 0;
+		return eccfail ? 2 : 0;
 	}
+	if (!strcmp(argv[1], "badblocks") && argc >= 4)
+		return check_range(strtoul(argv[2], NULL, 0), strtoul(argv[3], NULL, 0));
 	if (!strcmp(argv[1], "erase") && argc >= 4) {
 		uint32_t a = strtoul(argv[2], NULL, 0), n = strtoul(argv[3], NULL, 0), p;
+		int ret;
 		if ((a | n) & (BLOCK - 1)) { fprintf(stderr, "not block aligned\n"); return 1; }
+		ret = check_range(a, n);
+		if (ret) { fprintf(stderr, "nothing erased\n"); return ret; }
 		for (p = a; p < a + n; p += BLOCK)
 			if (erase_block(p / PAGE)) return 1;
 		fprintf(stderr, "erased 0x%x+0x%x\n", a, n);
@@ -276,8 +358,14 @@ int main(int argc, char **argv)
 		uint32_t a = strtoul(argv[2], NULL, 0), p = 0;
 		FILE *f = fopen(argv[3], "rb");
 		size_t r;
+		long size;
+		int ret;
 		swapw = argc > 4;
 		if (!f || (a & (PAGE - 1))) { fprintf(stderr, "bad file or address\n"); return 1; }
+		if (fseek(f, 0, SEEK_END) || (size = ftell(f)) <= 0) { fprintf(stderr, "empty file\n"); return 1; }
+		rewind(f);
+		ret = check_range(a, size);
+		if (ret) { fprintf(stderr, "nothing written\n"); return ret; }
 		while ((r = fread(buf, 1, PAGE, f)) > 0) {
 			if (r < PAGE) memset(buf + r, 0xff, PAGE - r);
 			if (prog_page((a + p) / PAGE, buf)) return 1;
@@ -287,6 +375,6 @@ int main(int argc, char **argv)
 		return 0;
 	}
 usage:
-	fprintf(stderr, "usage: snand id|feat|read a n [s]|erase a n|write a file [s]|cvcheck file\n");
+	fprintf(stderr, "usage: snand id|feat|eccon|read a n [s]|erase a n|write a file [s]|badblocks a n|cvcheck file|swab file\n");
 	return 1;
 }

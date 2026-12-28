@@ -99,6 +99,7 @@
   PIO read speed about 0.8 MB/s (1 MiB in 1.31 s), no transfer errors.
 - Not done: stock layout uses Realtek's own bad-block remap (v2r table, RBA 5%), so stock
   partition offsets are logical. Must decode that before any write or slot-B install.
+  (Done 2026-12-28, see "Flash safety review" at the end.)
 
 ## Flash boot from bank 2: RTL8370B bring-up (2026-12-03, paused)
 
@@ -164,6 +165,7 @@
     snand read 0x3000000 <len> | md5sum    # compare
     snand setfeat 0xb0 0x00
     ```
+  - Update 2026-12-28: use `snand eccon` instead of `setfeat 0xb0 0x10`, which also clears the other bits of that register, and skip the last `setfeat 0xb0 0x00` on a kernel that has UBI on /persist. The kernel caches this register and only writes it when its cached value changes, so clearing the bit behind its back can leave /persist running without ECC.
 - Bank layout now:
   - bank 1 (0x800000): the earlier OpenWrt build, kept as a fallback (openwrt-port/owrt_bank1_fallback.img)
   - bank 2 (0x3000000): the current build with persistence (openwrt-port/owrt_bank2h.img)
@@ -401,7 +403,7 @@ boot bank 2 directly, so a new image needs no scp, snand commands or serial.
 
 ## Random MAC, clock at 1970, packages after upgrade (2026-12-08)
 
-- The Ethernet driver logs `MAC: nvmem 2, dt -2 - random`: there is no nvmem cell or device tree address, so eth0 and br-lan get a new random MAC on every boot. The stock MP_DATA partition holds the PCB ID and two seeds, not a MAC, and the stock setting area did not show a readable one either. Instead `/etc/uci-defaults/96-jrdu4311-mac` sets a random, locally administered `network.@device[0].macaddr` once (only when none is set); /etc is on /persist, so it stays across reboots and upgrades.
+- The Ethernet driver logs `MAC: nvmem 2, dt -2 - random`: there is no nvmem cell or device tree address, so eth0 and br-lan get a new random MAC on every boot. The stock MP_DATA partition holds the PCB ID and two seeds, not a MAC, and the stock setting area did not show a readable one either. (Wrong, see "Factory MAC, boot flags and shutdown order" at the end: the kernel's word-swapped view hid it.) Instead `/etc/uci-defaults/96-jrdu4311-mac` sets a random, locally administered `network.@device[0].macaddr` once (only when none is set); /etc is on /persist, so it stays across reboots and upgrades.
 - No RTC, so the clock started at 1970 until NTP answered (OpenWrt's sysfixtime runs at START=00, before the /etc overlay exists, so it has no newer file to go by). jrdu-persist now keeps the last known time as the mtime of /persist/.clock: it is touched at shutdown (STOP=99) and by `/etc/hotplug.d/ntp/20-jrdu-clock` on every NTP stratum change, and read back right after /persist is mounted.
 - Packages installed with apk are cleared when a new image boots (by design, see jrdu-persist); the README now says how to reinstall them from /etc/apk/world.
 
@@ -428,3 +430,37 @@ boot bank 2 directly, so a new image needs no scp, snand commands or serial.
 - The first test sent garbage. The frames had the right length and valid checksums, so the PC accepted them, but every payload byte was random memory: dnsmasq strings, runs of 0xff, and the same bytes at the start of every 64 KiB chunk. The NIC only reads multi-descriptor frames when CPUICR1 bit 6 (CF_TX_GATHER) is set, and the vendor sets it for the RTL8197F with TSO. The live CPUICR1 was 0x00186182: the shortcut/LSO header type (bit 8) and the gather interrupt (bit 7) were already on, but gather itself was off. Bit 4 (CF_TSO_ID_SEL) makes each TSO segment carry the next IP ID.
 - The driver now has a run-time bit mask, /sys/module/rtl819x/parameters/tx_offload: 1 checksum, 2 scatter-gather, 4 TSO. Changing it updates the netdev features and the CPUICR1 bits, so each part can be tested on its own with a timed revert. VLAN uppers get none of the offloads, because only untagged IPv4 is parsed, and other frames get their checksum in software. The default is 7.
 - After the fix, a 1.3 MB pattern came through byte-for-byte at masks 1, 3 and 7. DNS over UDP and LuCI also worked with all offloads on, and ethtool showed checksum, SG and TSO on eth0 and br-lan. Speed: uhttpd download 54 to 58 Mbit/s, nc 24 to 27 Mbit/s. The CPU stays saturated, so the cost is somewhere else. The kernel has no perf events, so it was not profiled further. BogoMIPS reads 663, which suggests the CPU runs near 660 MHz rather than the 1 GHz the RTL8197F is rated for. Not checked against stock.
+
+## Flash safety review (2026-12-28)
+
+Code review only: none of this has run on the board yet.
+
+- Stock bad-block tables, checked against the NAND backups of the test unit and the R1.0.8 donor: 32-bit little-endian physical block numbers, one per logical block, at NAND 0x100000, and 8-byte replacement records at 0x160000 (bad block in bytes 2-3, replacement in bytes 6-7, ended by 0xfffe or 0xffff). On a chip without bad blocks the first table is the identity. Neither chip has a bad block, so a real replacement record has not been seen yet.
+- A bad block ahead of bank 2 can therefore move the whole bank for the bootloader although bank 2 itself is clean. sysupgrade now refuses when either table touches blocks 384-431. It reads them through the kernel, whose word-swapped view prints a table word as its plain value. If 0x100000 does not hold a plausible table (48 different numbers below 1024) the check is skipped.
+- `snand erase` and `snand write` look for bad-block marks over the whole range first and change nothing if there is one. The DTS has a `bank2` partition so the kernel's own count (`/sys/class/mtd/mtdN/bad_blocks`) can be checked while the system is still up.
+- snand and the kernel's NAND driver share one controller with no locking between them. sysupgrade now remounts /persist read-only, waits 2 s for UBI's background thread and logs to /tmp until the bank is verified. By hand: do not run snand while /persist is being written.
+- `jrdu-persist` erased the settings partition whenever `ubiattach` failed. That included a second `start`, which LuCI's System > Startup page offers as a button, because UBI refuses to attach the same partition twice. It now returns early when /persist is mounted, and erases only a partition without any UBI header.
+- `sysupgrade -n` marks the settings for reset only after bank 2 has been verified.
+
+## Factory MAC, boot flags and shutdown order (2026-12-28)
+
+Worked out from the NAND backups of the test unit (R1.0.13) and the R1.0.8 donor. The scripts were run against both backups on a PC, not on the board yet.
+
+- The factory MAC is in the raw hardware settings record at the start of stock partition setting2 (NAND 0x2D00000) on both units: "H601", a big-endian 16-bit length (2065), then the body, whose bytes add up to 0 modulo 256. Body byte 0 is the board version and bytes 1-6 are the LAN MAC. It was missed on 2026-12-08 because /dev/mtdN shows it as "106H": the kernel driver swaps every 32-bit word.
+- `jrdu-info mac` prints it and `/etc/uci-defaults/96-jrdu4311-mac` uses it on fresh installs. Existing installs keep the random address they already have.
+- `jrdu-info boot` prints the "hwbt" record: bytes 8-10 as described under "Boot counter", and byte 76, which is the dual-image flag (`boot-cfg get_fw_dual`). It was 1 on both units, with bootmaxcnt 10. The test unit's backup shows bootbank 1 and bootcnt 10.
+- `boot-cfg` in R1.0.8 and in R1.0.13 has `set_cnt` and `set_fw_dual`, but no command to change bootmaxcnt. Stock background services run `boot-cfg set_cnt 0` by themselves, so the install steps stop `timelycheck` first.
+- Why bank 1 was overwritten: the bootloader's second stage is gzip data at NAND 0x9D60, loaded at 0xA0000000, and is the same on both units (md5 01e1ca038d7f70a4c24f0e926c6e925d unpacked). The bank selection is at 0xA000FD50. With bootmode 0 it checks the image in the active bank. If the image is good and bootcnt is below bootmaxcnt, or the dual-image flag is 0, it boots that bank. If the flag is not 0 and bootcnt has reached bootmaxcnt, it prints "checksum error switch to backup bank%d" although the image is good, sets bootcnt to 0, checks bank 2 and copies it over bank 1. That matches the logs from 2026-12-04 and 2026-12-06.
+- With the flag at 0 the counter keeps climbing past 10 (it is one byte and wraps to 0) and nothing is copied. The install steps now clear the flag. To confirm on the board: read bank 1's md5 with `snand read 0x800000 0x600000 | md5sum`, reboot 12 times, and compare.
+- `jrdu-persist` ran its shutdown step at STOP=99, after OpenWrt's umount (STOP=90) had already made /persist read-only, so the clock was never saved at shutdown, only on NTP changes. It is STOP=89 now.
+
+## Bank writes through the kernel, other NAND chips, install from stock (2026-12-28)
+
+Tested on a PC only (simulated chips and stock commands, and the real NAND backups), not on the board yet.
+
+- sysupgrade now writes bank 2 with `snand swab <image> | mtd write - bank2` instead of raw register access, so the kernel's NAND driver does the writing and nothing else can use the controller in between. The result is still read back with `snand`, which shows the bootloader's byte order and does not depend on the kernel's. If two kernel writes do not verify, the third try is the old way, `snand erase` and `snand write`.
+- The byte order was checked on real data: bank 1 in the test unit's backup, which was read through the kernel, starts with "c6rc", and with every 32-bit word swapped it is identical to owrt_bank1_fallback.img.
+- Winbond (issue #1): register 0xB0 also holds BUF (bit 3) on the W25N01GV, which must stay 1. `setfeat 0xb0 0x10` cleared it and put the chip into continuous read mode, where the column address is ignored. Anything that then reads the spare area gets page data instead, so good blocks look bad. `snand eccon` only sets bit 4.
+- `snand read` exits with 2 when the chip reports a page it could not correct.
+- `tools/install-from-stock.sh` writes bank 2 from the running stock firmware with its own `flash_erase` and `dd` to the "linux2" partition. Stock writes in the bootloader's byte order, so the image is not swapped there. The 48 entries for bank 2 in the block table at 0x100000 must be the identity; the script compares their md5, because stock has no hex dump tool. Both backups have that md5.
+- To try on the board first: `sysupgrade` with a new image, then `cat /persist/.upgrade.log`. It should say "Writing bank 2 (kernel)..." once, followed by "verified".

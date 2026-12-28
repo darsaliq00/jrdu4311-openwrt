@@ -9,4 +9,14 @@ delete network.wan
 delete network.wan6
 EOT
 uci commit network
+
+# This is a switch in someone else's network: no DHCP server and no IPv6
+# router advertisements on LAN unless they are turned on in LuCI. This script
+# has already run on installed boxes, so an upgrade leaves their choice alone.
+uci -q batch <<EOT
+set dhcp.lan.ignore='1'
+set dhcp.lan.ra='disabled'
+set dhcp.lan.dhcpv6='disabled'
+EOT
+uci commit dhcp
 exit 0
