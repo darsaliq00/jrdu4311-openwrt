@@ -229,6 +229,15 @@ dual-image flag back to 1, so the script stops it and confirms the flag stays 0
 before it switches banks; if the flag will not clear it stops with stock still
 bootable. Continue with step 5 above.
 
+**On Windows:** `install.bat` (in the release) does all of the above for you:
+it tags your Ethernet NIC into the management VLAN, enables stock SSH, flashes
+bank 2 and switches to OpenWrt, then moves the NIC back to untagged and waits
+for the box at 192.168.33.10. Double-click it (it asks for Administrator
+itself) and keep it beside `install.ps1`, `jrdu4311-bank.img`,
+`jrdu4311-bank.img.md5` and `install-from-stock.sh`. You type the stock root
+password when ssh asks (its default is above, under "Getting a root shell").
+It needs the Windows OpenSSH client (Settings > Apps > Optional features).
+
 ### Upgrades
 
 Later upgrades: LuCI System > Backup / Flash Firmware with a new
@@ -277,7 +286,7 @@ both files.
 | `build/files/` | First-boot defaults and `jrdu-info` (factory MAC, boot counter) |
 | `rtl8370init.c`, `rtlsmi.c` | Userspace switch init (fallback) and SMI register tool |
 | `mkcvimg.py` | Wraps the kernel as a `cr6c` bank image |
-| `tools/` | Serial console and bootloader helpers used during bring-up (`console.py`, `uart_*.py`, `tftp_put.py`, `bl.py`, `flashboot.py`), and `install-from-stock.sh` |
+| `tools/` | Serial console and bootloader helpers used during bring-up (`console.py`, `uart_*.py`, `tftp_put.py`, `bl.py`, `flashboot.py`), the no-serial `install-from-stock.sh`, and the Windows `install.bat` / `install.ps1` wrapper |
 | `rtl819x-wdt/` | `kmod-rtl819x-wdt`, the hardware watchdog module |
 | `docs/PORTING_NOTES.md` | Full bring-up log: registers, protocols, test results |
 | `docs/switch-dumps/` | RTL8370B register dumps from the bring-up |

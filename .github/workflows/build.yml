@@ -48,6 +48,7 @@ jobs:
           cp build/openwrt/bin/targets/rtl819x/rtl8197f/openwrt-rtl819x-rtl8197f-comtrend_jrdu4311-initramfs-kernel.bin out/
           cp build/openwrt/bin/jrdu4311-bank.img out/
           cp tools/install-from-stock.sh out/
+          cp tools/install.bat tools/install.ps1 out/
           # The stock firmware has md5sum but no sha256sum.
           (cd out && md5sum jrdu4311-bank.img > jrdu4311-bank.img.md5)
           (cd out && sha256sum * > sha256sums.txt)
@@ -89,5 +90,6 @@ jobs:
           - `*-initramfs-kernel.bin`: raw kernel, RAM boot over the bootloader's TFTP only.
           - `jrdu4311-bank.img`: bank image for sysupgrade / LuCI. Never send it to the bootloader.
           - `install-from-stock.sh`: writes the bank image from the stock firmware, no serial cable needed. Read the README first.
+          - `install.bat` / `install.ps1`: Windows one-click wrapper for the no-serial install (double-click install.bat). Keep it beside the files above.
           EOF
           gh release create "$GITHUB_REF_NAME" out/* --prerelease --title "$GITHUB_REF_NAME" --notes-file notes.md
