@@ -324,7 +324,7 @@
 
 --- base/target/linux/rtl819x/dts/rtl8197f_comtrend_jrdu4311.dts
 +++ new/target/linux/rtl819x/dts/rtl8197f_comtrend_jrdu4311.dts
-@@ -0,0 +1,125 @@
+@@ -0,0 +1,134 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Comtrend JRDU4311 (Jio RMDU) - RTL8197F-VG, 64 MiB DDR2, 128 MiB SPI-NAND
@@ -400,9 +400,9 @@
 + * (stock kernel __spi_nand_pio_cmd uses 0xb801a404/a408/a410/a414/a440).
 + * Stock polls the controller, so no interrupt is given.
 + *
-+ * Only "persist" and "bank2" are writable. The stock firmware remaps bad
-+ * blocks with its own table, so on a chip that has any, its partition offsets
-+ * are not the physical ones used here.
++ * Only "persist", "bank2" and "bootcfg" are writable. The stock firmware
++ * remaps bad blocks with its own table, so on a chip that has any, its
++ * partition offsets are not the physical ones used here.
 + */
 +/ {
 +	snand: spi@1801a400 {
@@ -440,11 +440,20 @@
 +
 +				/*
 +				 * The boot bank OpenWrt is loaded from; sysupgrade writes
-+				 * it. Last, so "persist" stays mtd1.
++				 * it. After "persist", so that one stays mtd1.
 +				 */
 +				partition@3000000 {
 +					label = "bank2";
 +					reg = <0x3000000 0x600000>;
++				};
++
++				/*
++				 * The bootloader's boot bank, boot counter and flags,
++				 * written by jrdu-bootcfg.
++				 */
++				partition@5800000 {
++					label = "bootcfg";
++					reg = <0x5800000 0x20000>;
 +				};
 +			};
 +		};

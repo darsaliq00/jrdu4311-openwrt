@@ -77,10 +77,12 @@ recovery, and the install overwrites the stock kernel (see "Risks").
   up the whole NAND (every `/dev/mtdN` from stock Linux) before you start.
   Nothing resets the counter under OpenWrt, so the copy comes within 10 boots
   while the bootloader's dual-image flag is on, as it is from the factory. Step
-  4 of the install turns the flag off. That it stops the copy is read from the
-  bootloader's code and not yet confirmed by a test on the board.
-  `jrdu-info boot` shows the counter and the flag; the flag can only be changed
-  from stock Linux.
+  4 of the install turns the flag off. With the
+  flag off, bank 1 was unchanged after 12 reboots on the test unit.
+  `jrdu-info boot` shows the counter and the flag. If the flag is still 1,
+  `jrdu-bootcfg copy-off` turns it off from OpenWrt (images after v0.2.4). It
+  rewrites the flash block with the boot settings, so have the serial cable at
+  hand.
 - **Never TFTP a `cr6c` bank image to the bootloader.** Only the raw
   `initramfs-kernel.bin` goes over TFTP; the bank image is written from
   OpenWrt.

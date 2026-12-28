@@ -451,7 +451,7 @@ Worked out from the NAND backups of the test unit (R1.0.13) and the R1.0.8 donor
 - `jrdu-info boot` prints the "hwbt" record: bytes 8-10 as described under "Boot counter", and byte 76, which is the dual-image flag (`boot-cfg get_fw_dual`). It was 1 on both units, with bootmaxcnt 10. The test unit's backup shows bootbank 1 and bootcnt 10.
 - `boot-cfg` in R1.0.8 and in R1.0.13 has `set_cnt` and `set_fw_dual`, but no command to change bootmaxcnt. Stock background services run `boot-cfg set_cnt 0` by themselves, so the install steps stop `timelycheck` first.
 - Why bank 1 was overwritten: the bootloader's second stage is gzip data at NAND 0x9D60, loaded at 0xA0000000, and is the same on both units (md5 01e1ca038d7f70a4c24f0e926c6e925d unpacked). The bank selection is at 0xA000FD50. With bootmode 0 it checks the image in the active bank. If the image is good and bootcnt is below bootmaxcnt, or the dual-image flag is 0, it boots that bank. If the flag is not 0 and bootcnt has reached bootmaxcnt, it prints "checksum error switch to backup bank%d" although the image is good, sets bootcnt to 0, checks bank 2 and copies it over bank 1. That matches the logs from 2026-12-04 and 2026-12-06.
-- With the flag at 0 the counter keeps climbing past 10 (it is one byte and wraps to 0) and nothing is copied. The install steps now clear the flag. To confirm on the board: read bank 1's md5 with `snand read 0x800000 0x600000 | md5sum`, reboot 12 times, and compare.
+- With the flag at 0 the counter keeps climbing past 10 (it is one byte and wraps to 0) and nothing is copied. The install steps now clear the flag. Confirmed on the board on 2026-12-28, see "Turning the bank copy off from OpenWrt".
 - `jrdu-persist` ran its shutdown step at STOP=99, after OpenWrt's umount (STOP=90) had already made /persist read-only, so the clock was never saved at shutdown, only on NTP changes. It is STOP=89 now.
 
 ## Bank writes through the kernel, other NAND chips, install from stock (2026-12-28)
@@ -475,4 +475,18 @@ Test unit with Macronix flash, image built from commit 4528447 (5,065,634 bytes,
 - `jrdu-info mac` and `jrdu-info boot` work on the board. bootcnt went from 6 to 8 over the two boots, with the dual-image flag still 1 on this unit.
 - The kernel counts 192 bad blocks on the whole chip, 0 in bank2 and 0 in persist. They are blocks 640-703 and 712-839, in stock areas OpenWrt does not use. Probably these are JFFS2 clean markers in the spare area rather than bad blocks; not checked.
 - UBIFS reported "recovery needed" and then "recovery completed" on the boot after the second upgrade. Not checked whether older versions do the same.
-- Not tested: `tools/install-from-stock.sh`, Winbond flash, a fresh install (factory MAC, DHCP off), saving the clock at a normal shutdown, bank 1 staying unchanged with the dual-image flag at 0, PoE, and the ports with nothing connected.
+- Not tested: `tools/install-from-stock.sh`, Winbond flash, a fresh install (factory MAC, DHCP off), PoE, and the ports with nothing connected.
+
+## Turning the bank copy off from OpenWrt (2026-12-28)
+
+`jrdu-bootcfg copy-off` sets the dual-image flag and the boot counter to 0, for units that no longer have a stock kernel to run `boot-cfg` from. Tested on a PC first, then on the test unit, see the last points.
+
+- The "hwbt" record is 80 bytes at 0x5800000, alone in its erase block, without a checksum. Between the test unit's backup and the live chip only byte 10, the counter, differs.
+- The bootloader (0xA000F8A0) only checks the four magic bytes. If they are missing it uses defaults: bootbank 0, bootcnt 0, bootmaxcnt 10, flag 0. So a lost record starts bank 1 with the copy off.
+- The bootloader adds 1 to bootcnt and rewrites the record before each jump to an image (0xA000FA80), so this block is erased at every boot anyway.
+- The flag is the word at byte 76. It is read at 0xA000FE34, only once bootcnt has reached bootmaxcnt; 0 boots the active bank as usual.
+- The device tree has a writable `bootcfg` partition for this one block. The tool refuses if the block is bad or moved, if the record does not look as expected, or if anything else is in the block. The old record is saved to /persist/bootcfg-before.bin, in the kernel's byte order.
+- Run on the test unit (image md5 5889447ab151e309a8f0329ac7188b22): one write, verified. In the whole block only byte 10 (9 to 0) and byte 76 (1 to 0) changed.
+- Then 12 reboots, each back on the network in about 60 seconds. bootcnt went from 0 to 12, past bootmaxcnt, with bootbank still 1; bank 1 had the same md5 after every boot, and bank 2 and the 12 settings files compared were unchanged at the end.
+- The clock survives a normal reboot: each boot's first log line was 4 or 5 seconds after the time the reboot was started.
+- UBIFS reports "recovery needed" on every boot, also after a normal reboot, so /persist is not cleanly unmounted at shutdown. The recovery completed on the boots where it was looked at, and no settings were lost.
