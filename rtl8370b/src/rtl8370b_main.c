@@ -647,14 +647,18 @@ static int rtl8370b_sw_reset_switch(struct switch_dev *dev)
  * Port mirroring: copy what one port receives and/or sends to a monitor
  * port. The attributes only store the wanted state; apply_config writes
  * it, so the source and monitor port can be changed in any order.
+ * swconfig does not enforce the .max of an attribute, and the ports index
+ * rtl8370b_port_id[], so the setter checks the range itself.
  */
-#define RTL8370B_MIRROR_ATTR(_name, _field)				\
+#define RTL8370B_MIRROR_ATTR(_name, _field, _max)			\
 static int rtl8370b_sw_set_##_name(struct switch_dev *dev,		\
 				   const struct switch_attr *attr,	\
 				   struct switch_val *val)		\
 {									\
 	struct rtl8370b_priv *priv =					\
 		container_of(dev, struct rtl8370b_priv, swdev);	\
+	if (val->value.i > (_max))					\
+		return -EINVAL;						\
 	priv->_field = val->value.i;					\
 	return 0;							\
 }									\
@@ -668,10 +672,10 @@ static int rtl8370b_sw_get_##_name(struct switch_dev *dev,		\
 	return 0;							\
 }
 
-RTL8370B_MIRROR_ATTR(mirror_rx, mirror_rx)
-RTL8370B_MIRROR_ATTR(mirror_tx, mirror_tx)
-RTL8370B_MIRROR_ATTR(mirror_source, mirror_source)
-RTL8370B_MIRROR_ATTR(mirror_monitor, mirror_monitor)
+RTL8370B_MIRROR_ATTR(mirror_rx, mirror_rx, 1)
+RTL8370B_MIRROR_ATTR(mirror_tx, mirror_tx, 1)
+RTL8370B_MIRROR_ATTR(mirror_source, mirror_source, RTL8370B_NUM_PORTS - 1)
+RTL8370B_MIRROR_ATTR(mirror_monitor, mirror_monitor, RTL8370B_NUM_PORTS - 1)
 
 static int rtl8370b_mirror_apply(struct rtl8370b_priv *priv)
 {
@@ -702,8 +706,8 @@ static int rtl8370b_mirror_apply(struct rtl8370b_priv *priv)
 	return ret ? -EIO : 0;
 }
 
-RTL8370B_MIRROR_ATTR(igmp_snooping, igmp_snooping)
-RTL8370B_MIRROR_ATTR(loop_detect, loop_detect)
+RTL8370B_MIRROR_ATTR(igmp_snooping, igmp_snooping, 1)
+RTL8370B_MIRROR_ATTR(loop_detect, loop_detect, 1)
 
 /*
  * Per-port settings. Only the eight front ports have them; the RGMII ports
