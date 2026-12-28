@@ -32,7 +32,15 @@ git -C "$REF" checkout -q "$TS7022_COMMIT"
 
 if [ ! -d "$BUILD/.git" ]; then
 	say "OpenWrt -> $BUILD"
-	git clone "$OPENWRT_URL" "$BUILD"
+	# $BUILD may already hold a restored dl/ cache (CI does this), and git
+	# refuses to clone into a folder that is not empty. Clone next to it and
+	# move only the repository in.
+	rm -rf "$BUILD.clone"
+	git clone --no-checkout "$OPENWRT_URL" "$BUILD.clone"
+	mkdir -p "$BUILD"
+	mv "$BUILD.clone/.git" "$BUILD/.git"
+	rmdir "$BUILD.clone"
+	git -C "$BUILD" checkout -q -f "$OPENWRT_COMMIT"
 fi
 
 cd "$BUILD"
@@ -110,7 +118,7 @@ cp "$PORT/files/etc/uci-defaults/97-jrdu4311-switch-ports" \
 	"$PORT/files/etc/uci-defaults/98-jrdu4311-switch" files/etc/uci-defaults/
 cp "$PORT/jrdu-persist" files/etc/init.d/jrdu-persist
 cp "$PORT/mcu/jrdu-mcu.init" files/etc/init.d/jrdu-mcu
-chmod 755 files/etc/init.d/* files/etc/uci-defaults/*
+chmod 755 files/etc/init.d/* files/etc/uci-defaults/* files/usr/sbin/*
 # Per-build stamp: jrdu-persist uses it to notice a new image and clear the
 # package overlays left over from the old one.
 printf '%s %s\n' "$(date -u +%Y%m%d%H%M%S)" \

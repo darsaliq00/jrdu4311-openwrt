@@ -1,5 +1,6 @@
 # Build trees and outputs
 build/openwrt/
+build/openwrt.clone/
 build/ts7022/
 out/
 *.img
