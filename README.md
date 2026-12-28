@@ -291,6 +291,8 @@ both files.
   this port builds on.
 - The RTL8367C switch SDK that OpenWrt carries in its mediatek target.
 - [Mayur](https://github.com/Mayur-U), for providing the build server.
+- Claude (Anthropic's AI assistant) helped build this port — reverse
+  engineering, driver code and documentation.
 
 ## License
 
