@@ -197,9 +197,10 @@ network without opening the case, after which you continue from step 1.
 
 ### Install without a serial cable
 
-> **Not tested on a board yet.** The script was only tried in a simulation of
-> the stock firmware. If OpenWrt does not start afterwards, you need the serial
-> cable to recover, so have one at hand.
+> **Tested on a board.** This path installed OpenWrt on a JRDU4311 over
+> Ethernet with no serial cable, on older stock (`RTL819xD v1.0`, kernel
+> 3.10.90). If OpenWrt does not start afterwards you still need the serial cable
+> to recover, so have one at hand.
 
 `install-from-stock.sh` (in the release, or `tools/` here) replaces steps 1 to
 4. It needs a root shell on the stock firmware, over the network is enough, and
@@ -223,7 +224,10 @@ stock must be running from bank 1, as it does from the factory.
 
 The script writes bank 2, reads it back, and changes the boot settings only if
 the data matches. It refuses to start on units where bank 2 has replaced flash
-blocks. Continue with step 5 above.
+blocks. On older stock the `timelycheck` daemon rewrites the bootloader's
+dual-image flag back to 1, so the script stops it and confirms the flag stays 0
+before it switches banks; if the flag will not clear it stops with stock still
+bootable. Continue with step 5 above.
 
 ### Upgrades
 
