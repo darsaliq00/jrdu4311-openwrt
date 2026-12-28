@@ -73,11 +73,42 @@ done
 [ "$GOT" = "$WANT" ] || die "bank 2 could not be written; stock still starts from bank 1"
 
 say "Bank 2 verified, changing the boot settings"
-# A stock daemon that may put its own values back.
-killall timelycheck 2>/dev/null
+
+# The stock timelycheck daemon rewrites the dual-image flag back to 1, so
+# set_fw_dual looks like it worked but does not stick while the daemon runs.
+# (The matching pattern is bracketed so this check never matches its own grep.)
+tl_running() { ps 2>/dev/null | grep '[t]imelycheck' >/dev/null 2>&1; }
+stop_timelycheck() {
+	i=0
+	while [ $i -lt 10 ]; do
+		tl_running || return 0
+		killall timelycheck 2>/dev/null
+		killall -9 timelycheck 2>/dev/null
+		sleep 1
+		i=$((i + 1))
+	done
+	tl_running && return 1
+	return 0
+}
+stop_timelycheck || die "could not stop timelycheck; the copy flag will not stay 0"
+
 boot-cfg set_bootrstop 1 >/dev/null	# keep the serial console usable
-boot-cfg set_fw_dual 0 >/dev/null	# no copy of bank 2 over stock
-boot-cfg set_cnt 0 >/dev/null
+
+# Clear the bank-copy flag and confirm it holds: if the daemon came back and
+# re-armed it, stop it again and retry. This is the safety-critical value -
+# with it 0 the bootloader never copies bank 2 over the stock bank 1.
+i=0
+while [ $i -lt 5 ]; do
+	boot-cfg set_fw_dual 0 >/dev/null	# no copy of bank 2 over stock
+	boot-cfg set_cnt 0 >/dev/null
+	sleep 1
+	[ "$(setting is_fw_dual_image)" = 0 ] && break
+	stop_timelycheck
+	i=$((i + 1))
+done
+[ "$(setting is_fw_dual_image)" = 0 ] ||
+	die "the dual-image copy flag will not clear; stopping so stock stays safe"
+
 [ "$(setting is_boot_stop)$(setting is_fw_dual_image)$(setting bootcnt)" = 100 ] ||
 	die "the boot settings did not change; stock still starts from bank 1"
 boot-cfg set_bank 1 >/dev/null
