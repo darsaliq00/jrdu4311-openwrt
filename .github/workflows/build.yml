@@ -7,6 +7,12 @@ on:
   pull_request:
   workflow_dispatch:
 
+# One build per commit: a tag push for the same commit (or a re-push) cancels
+# the older in-progress run instead of piling up a second ~80-minute build.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.sha }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
