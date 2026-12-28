@@ -433,7 +433,7 @@ boot bank 2 directly, so a new image needs no scp, snand commands or serial.
 
 ## Flash safety review (2026-12-28)
 
-Code review only: none of this has run on the board yet.
+Written from code review. What has run on the board since is listed under "Board test" at the end.
 
 - Stock bad-block tables, checked against the NAND backups of the test unit and the R1.0.8 donor: 32-bit little-endian physical block numbers, one per logical block, at NAND 0x100000, and 8-byte replacement records at 0x160000 (bad block in bytes 2-3, replacement in bytes 6-7, ended by 0xfffe or 0xffff). On a chip without bad blocks the first table is the identity. Neither chip has a bad block, so a real replacement record has not been seen yet.
 - A bad block ahead of bank 2 can therefore move the whole bank for the bootloader although bank 2 itself is clean. sysupgrade now refuses when either table touches blocks 384-431. It reads them through the kernel, whose word-swapped view prints a table word as its plain value. If 0x100000 does not hold a plausible table (48 different numbers below 1024) the check is skipped.
@@ -444,7 +444,7 @@ Code review only: none of this has run on the board yet.
 
 ## Factory MAC, boot flags and shutdown order (2026-12-28)
 
-Worked out from the NAND backups of the test unit (R1.0.13) and the R1.0.8 donor. The scripts were run against both backups on a PC, not on the board yet.
+Worked out from the NAND backups of the test unit (R1.0.13) and the R1.0.8 donor. The scripts were run against both backups on a PC first; see "Board test" at the end for the board.
 
 - The factory MAC is in the raw hardware settings record at the start of stock partition setting2 (NAND 0x2D00000) on both units: "H601", a big-endian 16-bit length (2065), then the body, whose bytes add up to 0 modulo 256. Body byte 0 is the board version and bytes 1-6 are the LAN MAC. It was missed on 2026-12-08 because /dev/mtdN shows it as "106H": the kernel driver swaps every 32-bit word.
 - `jrdu-info mac` prints it and `/etc/uci-defaults/96-jrdu4311-mac` uses it on fresh installs. Existing installs keep the random address they already have.
@@ -456,11 +456,23 @@ Worked out from the NAND backups of the test unit (R1.0.13) and the R1.0.8 donor
 
 ## Bank writes through the kernel, other NAND chips, install from stock (2026-12-28)
 
-Tested on a PC only (simulated chips and stock commands, and the real NAND backups), not on the board yet.
+Tested on a PC first (simulated chips and stock commands, and the real NAND backups). The sysupgrade part has since run on the board, see "Board test" below.
 
 - sysupgrade now writes bank 2 with `snand swab <image> | mtd write - bank2` instead of raw register access, so the kernel's NAND driver does the writing and nothing else can use the controller in between. The result is still read back with `snand`, which shows the bootloader's byte order and does not depend on the kernel's. If two kernel writes do not verify, the third try is the old way, `snand erase` and `snand write`.
 - The byte order was checked on real data: bank 1 in the test unit's backup, which was read through the kernel, starts with "c6rc", and with every 32-bit word swapped it is identical to owrt_bank1_fallback.img.
 - Winbond (issue #1): register 0xB0 also holds BUF (bit 3) on the W25N01GV, which must stay 1. `setfeat 0xb0 0x10` cleared it and put the chip into continuous read mode, where the column address is ignored. Anything that then reads the spare area gets page data instead, so good blocks look bad. `snand eccon` only sets bit 4.
 - `snand read` exits with 2 when the chip reports a page it could not correct.
 - `tools/install-from-stock.sh` writes bank 2 from the running stock firmware with its own `flash_erase` and `dd` to the "linux2" partition. Stock writes in the bootloader's byte order, so the image is not swapped there. The 48 entries for bank 2 in the block table at 0x100000 must be the identity; the script compares their md5, because stock has no hex dump tool. Both backups have that md5.
-- To try on the board first: `sysupgrade` with a new image, then `cat /persist/.upgrade.log`. It should say "Writing bank 2 (kernel)..." once, followed by "verified".
+- To check an upgrade: `cat /persist/.upgrade.log`. It should say "Writing bank 2 (kernel)..." once, followed by "verified".
+
+## Board test (2026-12-28)
+
+Test unit with Macronix flash, image built from commit 4528447 (5,065,634 bytes, md5 5ac44d1aaa74336c7b6e68eca05fa9ae). No serial cable was connected.
+
+- First `sysupgrade` ran from the previous version (80131bd), so with the old snand code. The new image booted from bank 2.
+- Second `sysupgrade`, from the new image, went through the new code: one "Writing bank 2 (kernel)..." and then "verified", about 11 seconds later. Read back separately, bank 2 was identical to the image and bank 1 had not changed.
+- The 12 files compared from /etc/config, /etc/dropbear and /etc/shadow were the same before and after. Link on the two connected ports, ping to the router and the LuCI login page worked.
+- `jrdu-info mac` and `jrdu-info boot` work on the board. bootcnt went from 6 to 8 over the two boots, with the dual-image flag still 1 on this unit.
+- The kernel counts 192 bad blocks on the whole chip, 0 in bank2 and 0 in persist. They are blocks 640-703 and 712-839, in stock areas OpenWrt does not use. Probably these are JFFS2 clean markers in the spare area rather than bad blocks; not checked.
+- UBIFS reported "recovery needed" and then "recovery completed" on the boot after the second upgrade. Not checked whether older versions do the same.
+- Not tested: `tools/install-from-stock.sh`, Winbond flash, a fresh install (factory MAC, DHCP off), saving the clock at a normal shutdown, bank 1 staying unchanged with the dual-image flag at 0, PoE, and the ports with nothing connected.
