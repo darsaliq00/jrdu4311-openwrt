@@ -11,8 +11,12 @@
 # /etc and /root always keep their changes. Packages live in the other
 # overlays (bin, sbin, lib, usr, www); those are cleared when a different
 # image boots, because packages and kernel modules from an older build
-# may not match the new one. /etc/apk/world still lists what was
-# installed, so "apk add $(cat /etc/apk/world)" puts it back.
+# may not match the new one. apk's installed db lives in the cleared /lib,
+# but its wanted-list /etc/apk/world is in the kept /etc. Keeping the old
+# world across an image change makes it pin the old kernel and base-files
+# and list packages the new image dropped, so every "apk add" fails. On an
+# image change we therefore reset world to the new image's own and save the
+# packages the user had added to /etc/apk/world.user, to "apk add" again.
 #
 # The board has no RTC, so the clock starts at 1970 on every boot. The last
 # known time is kept as the mtime of /persist/.clock (touched at shutdown and
@@ -87,6 +91,7 @@ start() {
 		for d in $PKG_DIRS; do
 			rm -rf "/persist/$d" "/persist/.work-$d"
 		done
+		reset_world
 	fi
 	echo "$id" > /persist/.image
 
@@ -97,6 +102,28 @@ start() {
 			log "overlay on /$d failed"
 	done
 	log "overlay on /etc /root /bin /sbin /lib /usr /www from mtd$mtd"
+}
+
+# On an image change, take /etc/apk/world from the new image but keep the
+# user's own added packages. Runs before the /etc overlay is mounted, so
+# /etc/apk/world is the new image's own list and /persist/etc/apk/world is the
+# kept old upper copy.
+reset_world() {
+	local base=/etc/apk/world old=/persist/etc/apk/world
+	[ -f "$old" ] || return 0
+	if [ -f "$base" ]; then
+		# Package names in the old list that the new image's list does not
+		# have are the user's own additions; strip any version pin and save
+		# them for an easy "apk add $(cat /etc/apk/world.user)".
+		awk '
+			FNR==NR { n=$0; sub(/[<>=~].*/, "", n); if (n != "") base[n]=1; next }
+			{ n=$0; sub(/[<>=~].*/, "", n); if (n != "" && !(n in base)) print n }
+		' "$base" "$old" > /persist/etc/apk/world.user 2>/dev/null
+		log "new image: reset /etc/apk/world; kept extras in /etc/apk/world.user"
+	fi
+	# Drop the old upper copy so the overlay falls through to the new image's
+	# /etc/apk/world.
+	rm -f "$old"
 }
 
 restore_clock() {

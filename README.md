@@ -243,11 +243,20 @@ It needs the Windows OpenSSH client (Settings > Apps > Optional features).
 Later upgrades: LuCI System > Backup / Flash Firmware with a new
 `jrdu4311-bank.img`, or `sysupgrade` on the shell. Settings are kept, but
 packages you added with `apk` are removed when a new image boots (they may not
-match its kernel). `/etc/apk/world` still lists them, so put them back with:
+match its kernel). On an image change the box resets `/etc/apk/world` to the
+new image's own list and saves just the packages you had added to
+`/etc/apk/world.user`, so re-add them with:
 
 ```
-apk update && apk add $(cat /etc/apk/world)
+apk update && apk add $(cat /etc/apk/world.user)
 ```
+
+Do not run `apk add $(cat /etc/apk/world)` after an upgrade: the old `world`
+pins the previous build's kernel and `base-files` versions, which the new
+image no longer has, so apk fails every add with "unable to select packages".
+(Boxes imaged before this change still carry the old `world`; fix it once by
+hand — drop the two version pins, delete packages the image dropped, and add
+any `kmod-*` the new image ships — or reflash, which rebuilds it.)
 
 **Upgrading from v0.1.0:** that release ships `/lib/upgrade/do_stage2`
 without the execute bit, so its upgrade stops before writing anything (the box
