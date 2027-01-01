@@ -147,12 +147,6 @@ return view.extend({
 		o.value('3', _('On'));
 		o.value('1', _('Blink'));
 		o.rmempty = true;
-		o.textvalue = function(section_id) {
-			/* Front port 8's LED pin is shared with the link to the CPU */
-			if (uci.get('network', section_id, 'port') == '7')
-				return _('none');
-			return form.ListValue.prototype.textvalue.apply(this, arguments);
-		};
 
 		return m.render();
 	}
