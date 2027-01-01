@@ -79,13 +79,13 @@ say "Bank 2 verified, changing the boot settings"
 # (The matching pattern is bracketed so this check never matches its own grep.)
 tl_running() { ps 2>/dev/null | grep '[t]imelycheck' >/dev/null 2>&1; }
 stop_timelycheck() {
-	i=0
-	while [ $i -lt 10 ]; do
+	n=0	# not i: the loop below counts its tries with it
+	while [ $n -lt 10 ]; do
 		tl_running || return 0
 		killall timelycheck 2>/dev/null
 		killall -9 timelycheck 2>/dev/null
 		sleep 1
-		i=$((i + 1))
+		n=$((n + 1))
 	done
 	tl_running && return 1
 	return 0
@@ -99,8 +99,9 @@ boot-cfg set_bootrstop 1 >/dev/null	# keep the serial console usable
 # with it 0 the bootloader never copies bank 2 over the stock bank 1.
 i=0
 while [ $i -lt 5 ]; do
-	boot-cfg set_fw_dual 0 >/dev/null	# no copy of bank 2 over stock
+	# Counter first: on stock R1.0.13 set_cnt also sets the flag back to 1.
 	boot-cfg set_cnt 0 >/dev/null
+	boot-cfg set_fw_dual 0 >/dev/null	# no copy of bank 2 over stock
 	sleep 1
 	[ "$(setting is_fw_dual_image)" = 0 ] && break
 	stop_timelycheck
