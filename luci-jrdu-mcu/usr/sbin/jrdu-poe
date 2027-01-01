@@ -1,0 +1,90 @@
+#!/bin/sh
+# Comtrend JRDU4311: switch the PoE output of front port 8.
+#
+#   jrdu-poe status            print on, off or unknown
+#   jrdu-poe on | off          switch it now (not kept over a restart)
+#   jrdu-poe cycle [seconds]   off, wait (3-60, default 5), on again
+#   jrdu-poe boot [on | off]   show or set the state after a restart
+#
+# MCU command 0x89 takes one enable bit per power switch: bits 7-1 are the
+# PoE inputs on front ports 1-7, bit 0 is the PoE output on front port 8.
+# Clearing an input bit can cut power to the whole box, so only 0xff and
+# 0xfe are ever sent here. Command 0x8a ends this manual mode, and the MCU
+# then always turns port 8 on, so "off" has to stay in manual mode.
+MCU=${JRDU_MCU:-/usr/sbin/jrdu-mcu}
+TOKEN=${JRDU_POE_TOKEN:-/var/run/jrdu-poe.cycle}
+
+# 0xb9 returns the manual mode flag and the enable bits
+state() {
+	case "$("$MCU" b9 2>/dev/null)" in
+	*"b9: 00 "*|*"b9: 01 ff"*) echo on ;;
+	*"b9: 01 fe"*) echo off ;;
+	*) echo unknown; return 1 ;;
+	esac
+}
+
+# The MCU's lines are busy while another jrdu-mcu runs, so retry.
+send() { # data, wanted 0xb9 reply
+	local n=0
+	while [ $n -lt 10 ]; do
+		"$MCU" -f -d "$1" 89 >/dev/null 2>&1
+		case "$("$MCU" b9 2>/dev/null)" in *"b9: 01 $2"*) return 0 ;; esac
+		n=$((n + 1))
+		sleep 1
+	done
+	echo "jrdu-poe: the power MCU did not confirm" >&2
+	return 1
+}
+
+auto() {
+	local n=0
+	while [ $n -lt 10 ]; do
+		"$MCU" -f 8a >/dev/null 2>&1
+		case "$("$MCU" b9 2>/dev/null)" in *"b9: 00 "*) return 0 ;; esac
+		n=$((n + 1))
+		sleep 1
+	done
+	echo "jrdu-poe: port 8 is on, but the MCU stayed in manual mode" >&2
+	return 1
+}
+
+on() { send 0xff ff && auto; }
+off() { send 0xfe fe; }
+
+case "$1" in
+status)
+	state
+	;;
+on|off)
+	rm -f "$TOKEN"	# a cycle still waiting must not undo this
+	"$1" && state
+	;;
+cycle)
+	s=${2:-5}
+	case "$s" in ''|*[!0-9]*) s=0 ;; esac
+	[ "$s" -ge 3 ] && [ "$s" -le 60 ] || { echo "jrdu-poe: seconds must be 3-60" >&2; exit 1; }
+	# Detached: the caller may be connected through port 8 itself.
+	(
+		trap '' HUP
+		echo $$ > "$TOKEN"
+		off
+		sleep "$s"
+		[ "$(cat "$TOKEN" 2>/dev/null)" = $$ ] && { rm -f "$TOKEN"; on; }
+	) >/dev/null 2>&1 </dev/null &
+	echo cycling
+	;;
+boot)
+	case "$2" in
+	'') [ "$(uci -q get jrdu-poe.port8.boot)" = off ] && echo off || echo on ;;
+	on|off)
+		touch /etc/config/jrdu-poe
+		uci set jrdu-poe.port8=poe && uci set jrdu-poe.port8.boot="$2" && uci commit jrdu-poe && echo "$2"
+		;;
+	*) echo "usage: jrdu-poe boot [on | off]" >&2; exit 1 ;;
+	esac
+	;;
+*)
+	echo "usage: jrdu-poe status | on | off | cycle [seconds] | boot [on | off]" >&2
+	exit 1
+	;;
+esac

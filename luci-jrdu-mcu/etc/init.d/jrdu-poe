@@ -1,0 +1,11 @@
+#!/bin/sh /etc/rc.common
+# Comtrend JRDU4311: turn the PoE output of front port 8 off at boot if
+# "jrdu-poe boot off" was set. The MCU is restarted by jrdu-mcu (START=11)
+# and always turns the port on, so it has power for a few seconds first.
+START=12
+
+start() {
+	[ "$(/usr/sbin/jrdu-poe boot)" = off ] || return 0
+	# Runs before the system log starts, so log to the kernel log.
+	echo "jrdu-poe: port 8 at boot: $(/usr/sbin/jrdu-poe off 2>&1)" > /dev/kmsg
+}

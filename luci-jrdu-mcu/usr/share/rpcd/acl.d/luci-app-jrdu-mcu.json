@@ -1,9 +1,20 @@
 {
 	"luci-app-jrdu-mcu": {
-		"description": "Read the JRDU4311 power/PoE MCU",
+		"description": "Read the JRDU4311 power/PoE MCU and switch PoE out",
 		"read": {
 			"file": {
-				"/usr/sbin/jrdu-mcu status": [ "exec" ]
+				"/usr/sbin/jrdu-mcu status": [ "exec" ],
+				"/usr/sbin/jrdu-poe status": [ "exec" ],
+				"/usr/sbin/jrdu-poe boot": [ "exec" ]
+			}
+		},
+		"write": {
+			"file": {
+				"/usr/sbin/jrdu-poe on": [ "exec" ],
+				"/usr/sbin/jrdu-poe off": [ "exec" ],
+				"/usr/sbin/jrdu-poe cycle": [ "exec" ],
+				"/usr/sbin/jrdu-poe boot on": [ "exec" ],
+				"/usr/sbin/jrdu-poe boot off": [ "exec" ]
 			}
 		}
 	}

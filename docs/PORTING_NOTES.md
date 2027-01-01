@@ -490,3 +490,15 @@ Test unit with Macronix flash, image built from commit 4528447 (5,065,634 bytes,
 - Then 12 reboots, each back on the network in about 60 seconds. bootcnt went from 0 to 12, past bootmaxcnt, with bootbank still 1; bank 1 had the same md5 after every boot, and bank 2 and the 12 settings files compared were unchanged at the end.
 - The clock survives a normal reboot: each boot's first log line was 4 or 5 seconds after the time the reboot was started.
 - UBIFS reports "recovery needed" on every boot, also after a normal reboot, so /persist is not cleanly unmounted at shutdown. The recovery completed on the boots where it was looked at, and no settings were lost.
+
+## Port 8 LED and PoE out switch (2027-01-01)
+
+Corrects the 2026-12-04 and 2026-12-08 notes above. Worked out on a second unit: stock built Mon Jul 15 2024, label "HW Ver 1.1", boards 50XX16-371 and DE193-316A-4.
+
+- Front port 8's LED is pin (2, g1). The stock kernel's `ct_led_set` holds the whole map: ports 2,2,3,3,3,4,4,2 and groups 0,2,0,2,1,1,0,1 for front ports 1-8, the same as the seven found by hand. Forcing that pin to blink blinked the LED on this unit.
+- The MCU is marked MSPM0L1105T, not MSP430, and /etc/ti_load/ti_mcu_fw_0401.txt is Arm Thumb code.
+- In that firmware, command 0x89 starts a manual mode and stores its data byte as one enable bit per power switch: bit 7 is front port 1's input, down to bit 1 for front port 7, and bit 0 is PA5. A set bit is on. 0xB9 reads back the mode flag and the byte. 0x8A ends manual mode, and the automatic loop then sets PA5 again on every pass, which is why 0x8A seemed to do nothing.
+- The earlier tests used 0x00 and 0x02. Both clear input bits as well as bit 0, so they could not show what bit 0 does alone.
+- 0xFE, with PoE in on front port 7 and a PoE device on front port 8: the device lost power and its link for 18 s, the box stayed up, and 0xFF brought both back.
+- The PoE output's switch is marked 26600 (probably a TPS26600 eFuse, which does no PoE detection). Footprint U11 next to it is empty, so other units may be built differently.
+- LuCI loads views with a version tag that only changes with the LuCI feed commit, and uhttpd sends a Last-Modified of 1970, so browsers keep an old view after an upgrade. Give a view a new file name when it changes.
