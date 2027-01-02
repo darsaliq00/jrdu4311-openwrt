@@ -65,8 +65,8 @@ recovery, and the install overwrites the stock kernel (see "Risks").
   `echo 0 > /sys/module/rtl819x/parameters/tx_offload`.
 - PoE out on port 8 has no power reading. The one board looked at (HW Ver 1.1)
   shows no PoE detection chip, so assume the port always carries about 50 V
-  while it is on. With `jrdu-poe boot off` it still has power for the first
-  seconds after a restart. Switching it was tested on that one board only.
+  while it is on. Switching it was tested on that one board only. With PoE off,
+  port 8 works as a normal port, but see the start-up warning under Risks.
 - After a stock unit's boot-stop flag is set, every power-on pauses at the
   bootloader for a while before it continues.
 
@@ -88,6 +88,10 @@ recovery, and the install overwrites the stock kernel (see "Risks").
   `initramfs-kernel.bin` goes over TFTP; the bank image is written from
   OpenWrt.
 - **Do not plug 24 V passive PoE gear into port 8.** It supplies 48 V.
+- **Do not leave a device that cannot take PoE on port 8, even with
+  `jrdu-poe boot off`.** The MCU turns port 8 on by itself at every start, and
+  OpenWrt can only turn it off about 26 seconds later. A restart or a power cut
+  puts PoE on the port for that time.
 - **The power MCU can cut the box's power.** `jrdu-mcu -f` raw commands are for
   debugging; MCU command 0x89 with any data byte other than 0xFF or 0xFE can
   switch the box off. Use `jrdu-poe` to switch port 8.
