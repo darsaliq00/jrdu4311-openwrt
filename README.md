@@ -66,7 +66,7 @@ recovery, and the install overwrites the stock kernel (see "Risks").
 - PoE out on port 8 has no power reading. The one board looked at (HW Ver 1.1)
   shows no PoE detection chip, so assume the port always carries about 50 V
   while it is on. Switching it was tested on that one board only. With PoE off,
-  port 8 works as a normal port, but see the start-up warning under Risks.
+  port 8 works as a normal port; see Risks before connecting a non-PoE device.
 - After a stock unit's boot-stop flag is set, every power-on pauses at the
   bootloader for a while before it continues.
 
@@ -88,10 +88,11 @@ recovery, and the install overwrites the stock kernel (see "Risks").
   `initramfs-kernel.bin` goes over TFTP; the bank image is written from
   OpenWrt.
 - **Do not plug 24 V passive PoE gear into port 8.** It supplies 48 V.
-- **Do not leave a device that cannot take PoE on port 8, even with
-  `jrdu-poe boot off`.** The MCU turns port 8 on by itself at every start, and
-  OpenWrt can only turn it off about 26 seconds later. A restart or a power cut
-  puts PoE on the port for that time.
+- **Before connecting a device that cannot take PoE to port 8, run
+  `jrdu-poe off` and `jrdu-poe boot off`.** With both set, a multimeter on one
+  board showed no PoE on the port during a restart or after a power cut. A
+  pulse too short for the meter, and other boards, have not been checked. The
+  stock firmware has no such setting, so expect PoE on port 8 there.
 - **The power MCU can cut the box's power.** `jrdu-mcu -f` raw commands are for
   debugging; MCU command 0x89 with any data byte other than 0xFF or 0xFE can
   switch the box off. Use `jrdu-poe` to switch port 8.
