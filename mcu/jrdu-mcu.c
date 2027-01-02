@@ -1,5 +1,5 @@
 /*
- * jrdu-mcu: talk to the PoE/power MCU (TI MSP430) on the Comtrend JRDU4311.
+ * jrdu-mcu: talk to the PoE/power MCU (TI MSPM0L1105) on the Comtrend JRDU4311.
  *
  * The protocol comes from the stock Comtrend kernel (Linux 3.10.90, firmware
  * R1.0.8), which bit-bangs I2C on two GPIOs:
@@ -230,11 +230,12 @@ static const struct cmd cmds[] = {
 	/*
 	 * Stock /proc entries EfuseContrlEnable/EfuseContrlDisable (ids
 	 * 0xB9/0xBA) send 0x89 plus a data byte (stock writes 0xFF) and 0x8A.
-	 * The MCU answers with the command byte and 01. These do NOT switch PoE
-	 * out on port 8 (it stays powered). 0x89 with any data byte other than
-	 * 0xFF tried so far (0x00, 0x02) cuts power to the whole box: it browns
-	 * out and reboots with the low-voltage reset flag. efuse_enable (0xFF)
-	 * is the MCU's power-on default; 0x8A has no visible effect.
+	 * The MCU answers with the command byte and 01. The data byte is one
+	 * enable bit per power switch: bits 7-1 are the PoE inputs on front
+	 * ports 1-7, bit 0 is the PoE output on front port 8 (0xFE turns only
+	 * that off). Clearing input bits (0x00, 0x02 were tried) can cut power
+	 * to the whole box. 0xFF is all on; 0x8A goes back to automatic mode,
+	 * which always turns port 8 on. See jrdu-poe.
 	 */
 	{ "efuse_enable", 0x89, 1, T_ACK, 0xff },
 	{ "efuse_disable", 0x8a, 1, T_ACK, -1 },
@@ -303,7 +304,7 @@ int main(int argc, char **argv)
 		} else if (argc > 2 && !strcmp(argv[1], "-d")) {
 			/*
 			 * Data byte to send after a raw hex command. Careful:
-			 * "-d <not 0xff> 89" cuts power to the box.
+			 * "-d <not 0xff or 0xfe> 89" can cut power to the box.
 			 */
 			raw_data = strtoul(argv[2], NULL, 0) & 0xff;
 			argv += 2;

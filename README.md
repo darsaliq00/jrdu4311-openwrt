@@ -15,8 +15,8 @@ recovery, and the install overwrites the stock kernel (see "Risks").
 | SoC | Realtek RTL8197F-VG, MIPS 24Kc, about 400 MHz |
 | Switch | Realtek RTL8370MB (RTL8370B family), 8 gigabit ports, RGMII to the SoC |
 | RAM / flash | 64 MiB DDR2, 128 MiB SPI NAND (Macronix MX35LF1GE4AB) |
-| Power MCU | TI MSP430 at I2C 0x48 |
-| PoE | Front ports 1-7 are PoE inputs (any one powers the box), front port 8 is a PoE output |
+| Power MCU | TI MSPM0L1105 at I2C 0x48 |
+| PoE | Front ports 1-7 are PoE inputs (any one powers the box), front port 8 is a PoE output that can be switched |
 | Wi-Fi | None (no radio parts on the board) |
 
 ## What works
@@ -35,10 +35,12 @@ recovery, and the install overwrites the stock kernel (see "Risks").
 - Firmware upgrade from LuCI (System > Backup / Flash Firmware) or `sysupgrade`.
   It writes bank 2 only, reads it back and checks the md5.
 - LuCI Status > Power / PoE page: which port powers the box, PoE input voltages,
-  MCU firmware and reset flags (`jrdu-mcu status` on the shell).
+  MCU firmware and reset flags (`jrdu-mcu status` on the shell). It also
+  switches PoE out on front port 8 on, off, or off and on again, and sets its
+  state after a restart (`jrdu-poe` on the shell).
 - Hardware watchdog (`kmod-rtl819x-wdt`): loaded at boot and pinged by procd
   (30 s timeout). A user-space hang resets the box.
-- Port LEDs on front ports 1-7: on while linked, blinking with traffic. The
+- Port LEDs on all eight front ports: on while linked, blinking with traffic. The
   board wires them to other ports' LED pins, so the switch driver drives them
   itself. LuCI Network > Switch features sets each one to link/activity, off,
   on or blink.
@@ -61,11 +63,10 @@ recovery, and the install overwrites the stock kernel (see "Risks").
   scatter-gather and TSO, but they only gained about 7%; the CPU is still
   saturated elsewhere. They can be switched off at run time with
   `echo 0 > /sys/module/rtl819x/parameters/tx_offload`.
-- PoE out on port 8 is always on. There is no software switch or power
-  reading for it; the MCU's eFuse commands act on the box's own power input.
-- Front port 8 (PoE out): its LED lights, but OpenWrt does not drive it (its
-  pin on the switch chip is shared with the RGMII link to the CPU), and what it
-  shows has not been checked yet.
+- PoE out on port 8 has no power reading. The one board looked at (HW Ver 1.1)
+  shows no PoE detection chip, so assume the port always carries about 50 V
+  while it is on. Switching it was tested on that one board only. With PoE off,
+  port 8 works as a normal port; see Risks before connecting a non-PoE device.
 - After a stock unit's boot-stop flag is set, every power-on pauses at the
   bootloader for a while before it continues.
 
@@ -87,9 +88,14 @@ recovery, and the install overwrites the stock kernel (see "Risks").
   `initramfs-kernel.bin` goes over TFTP; the bank image is written from
   OpenWrt.
 - **Do not plug 24 V passive PoE gear into port 8.** It supplies 48 V.
+- **Before connecting a device that cannot take PoE to port 8, run
+  `jrdu-poe off` and `jrdu-poe boot off`.** With both set, a multimeter on one
+  board showed no PoE on the port during a restart or after a power cut. A
+  pulse too short for the meter, and other boards, have not been checked. The
+  stock firmware has no such setting, so expect PoE on port 8 there.
 - **The power MCU can cut the box's power.** `jrdu-mcu -f` raw commands are for
-  debugging; MCU command 0x89 with any data byte other than 0xFF switches the
-  box off.
+  debugging; MCU command 0x89 with any data byte other than 0xFF or 0xFE can
+  switch the box off. Use `jrdu-poe` to switch port 8.
 - OpenWrt uses NAND 0x4000000-0x5000000 for its settings partition. On
   R1.0.13 that area lies unused inside the stock rootfs2 partition; it is
   formatted the first time OpenWrt boots, **including the first RAM boot** in

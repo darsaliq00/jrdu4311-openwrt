@@ -782,13 +782,13 @@ static int rtl8370b_sw_get_port_disable(struct switch_dev *dev,
  *
  *   front port      1   2   3   4   5   6   7   8
  *   switch port     0   1   2   3   4   5   6   7
- *   LED pin (p,g)  2,0 2,2 3,0 3,2 3,1 4,1 4,0  -
+ *   LED pin (p,g)  2,0 2,2 3,0 3,2 3,1 4,1 4,0 2,1
  *
  * The pins of ports 5-7 are shared with the RGMII link to the CPU
  * (enabling any of them stops CPU traffic), so only the pins of ports 0-4
- * are enabled, and front port 8 has no LED we can drive. The LEDs are
- * active high. Every pin is in force mode and a work item drives it from
- * the port's link state, blinking (chip blink generator) while the port's
+ * are enabled. The stock kernel's ct_led_set() has the same table. The
+ * LEDs are active high. Every pin is in force mode and a work item drives
+ * it from the port's link state, blinking (chip blink generator) while the port's
  * octet counters move.
  */
 #define RTL8370B_LED_PERIOD	msecs_to_jiffies(500)
@@ -796,7 +796,7 @@ static int rtl8370b_sw_get_port_disable(struct switch_dev *dev,
 
 static const struct { s8 pin; s8 group; } rtl8370b_front_led[] = {
 	{ 2, 0 }, { 2, 2 }, { 3, 0 }, { 3, 2 }, { 3, 1 }, { 4, 1 }, { 4, 0 },
-	{ -1, -1 },
+	{ 2, 1 },
 };
 
 static void rtl8370b_led_write(struct rtl8370b_priv *priv, const u16 *force)
@@ -880,8 +880,8 @@ static void rtl8370b_led_init(struct rtl8370b_priv *priv)
 
 /*
  * Port LED override: 0 = normal (link/activity), 1 = blink, 2 = off,
- * 3 = on, for the front LED of the port (none on front port 8). The LED
- * work item applies it within half a second, without "set apply".
+ * 3 = on, for the front LED of the port. The LED work item applies it
+ * within half a second, without "set apply".
  */
 static int rtl8370b_sw_set_port_led(struct switch_dev *dev,
 				    const struct switch_attr *attr,
